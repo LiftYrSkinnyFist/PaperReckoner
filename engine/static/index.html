@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PaperReckoner</title>
+  <link rel="stylesheet" href="/static/katex/katex.min.css">
+  <link id="exam-style-link" rel="stylesheet" href="/exam_style.css">
+  <link rel="stylesheet" href="/static/note_focus.css?v=20261218_1">
+  <link rel="stylesheet" href="/static/app.css?v=20261221_5">
+  <script src="/static/katex/katex.min.js"></script>
+  <script src="/static/katex/auto-render.min.js"></script>
+  <script src="/static/vendor/marked.min.js"></script>
+  <script src="/static/vendor/purify.min.js"></script>
+  <script src="/static/vendor/echarts.min.js"></script>
+  <script src="/static/note_focus.js?v=20261221_5"></script>
+</head>
+<body>
+  <header class="topbar no-print">
+    <div class="brand">
+      <span class="brand-title">PaperReckoner</span>
+      <select id="domain-select" class="domain-select" aria-label="Select domain"></select>
+      <button id="btn-rescan-domains" class="btn-rescan" type="button" title="Rescan domains/ for newly added or updated packs">Rescan</button>
+      <span id="rescan-status" class="rescan-status" aria-live="polite"></span>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="builder" type="button">Paper Builder</button>
+      <button class="tab-btn" data-tab="locate" type="button">Screenshot Locate</button>
+      <button class="tab-btn" data-tab="pain" type="button">Pain Field &amp; Sync</button>
+      <button class="tab-btn" data-tab="saved" type="button">Saved Bank (<span id="saved-bank-count">0</span>)</button>
+    </nav>
+  </header>
+
+  <main class="workspace">
+    <!-- TAB 1: PAPER BUILDER -->
+    <section id="tab-builder" class="tab-panel active">
+      <aside class="sidebar no-print">
+        <div class="panel-box">
+          <h2>Query Controls</h2>
+          <label>Mode
+            <select id="q-mode">
+              <option value="mode1">Mode 1: Topic Drilldown</option>
+              <option value="mode2">Mode 2: Cross-Topic Cognitive Muscle</option>
+              <option value="pain">Pain-Field Auto</option>
+              <option value="filter">Hard Filter (Syllabus / Format / Year)</option>
+              <option value="paper">Full Paper</option>
+            </select>
+          </label>
+          <div id="paper-mode-controls" class="hidden">
+            <label>Filter Papers
+              <input id="paper-search" type="text" placeholder="Filter e.g. s24, p2, 2023...">
+            </label>
+            <div id="paper-year-pills" class="paper-pills"></div>
+            <div id="paper-list" class="paper-list"></div>
+          </div>
+          <div id="standard-query-controls">
+          <label id="q-seed-wrap" class="hidden">Seed Question ID
+            <input id="q-seed" type="text" placeholder="e.g. 9702_s23_qp_12_q06">
+          </label>
+          <label id="q-syllabus-wrap">Syllabus Prefix
+            <select id="q-syllabus">
+              <option value="">All AS Topics</option>
+            </select>
+            <div id="syllabus-count-status" class="status-msg"></div>
+          </label>
+          <details id="q-sources-wrap" class="more-filters sources-details hidden">
+            <summary id="q-sources-summary">Sources: All (0)</summary>
+            <div class="sources-panel-body">
+              <div class="sources-toolbar">
+                <a href="#" id="q-sources-all" class="sources-action-link">All</a>
+                <span class="sources-toolbar-sep">&middot;</span>
+                <a href="#" id="q-sources-none" class="sources-action-link">None</a>
+              </div>
+              <div id="q-sources-list" class="sources-list"></div>
+            </div>
+          </details>
+          <div id="q-overlays-wrap" class="sources-wrap hidden">
+            <span class="sources-label">Virtual Overlay:</span>
+            <div id="q-overlays-list" class="sources-list"></div>
+          </div>
+          <div id="primary-facets-wrap" class="primary-facets-wrap"></div>
+          <div id="structured-filters-wrap" class="row-2 hidden">
+            <label>Paper Variant
+              <select id="q-paper">
+                <option value="">All Papers</option>
+              </select>
+            </label>
+            <label>Question #
+              <input id="q-num" type="number" min="1" max="30" placeholder="Any">
+            </label>
+          </div>
+          <div class="row-2">
+            <label>Count (N)
+              <input id="q-count" type="number" min="1" value="10">
+            </label>
+            <label>Attempt Status
+              <select id="q-attempt-filter">
+                <option value="unseen_first" selected>Unseen first</option>
+                <option value="unseen_only">Unseen only</option>
+                <option value="wrong_only">Wrong only</option>
+                <option value="all">All</option>
+              </select>
+            </label>
+          </div>
+          <details id="more-filters" class="more-filters">
+            <summary id="more-filters-summary">More Filters</summary>
+            <div class="more-filters-body">
+              <label id="q-primary-wrap" class="inline-check">
+                <input id="q-primary-only" type="checkbox">
+                <span>Primary topic only</span>
+              </label>
+              <label class="inline-check">
+                <input id="q-bookmarked-only" type="checkbox">
+                <span>Bookmarked only (<span id="bookmark-count">0</span>)</span>
+              </label>
+              <label>Year (Filter)
+                <input id="q-year" type="text" placeholder="e.g. 2023">
+              </label>
+              <label id="q-format-wrap">Format (Filter)
+                <select id="q-format">
+                  <option value="">Any</option>
+                  <option value="text">text</option>
+                  <option value="diagram">diagram</option>
+                  <option value="graph">graph</option>
+                  <option value="table">table</option>
+                  <option value="circuit">circuit</option>
+                  <option value="skeletal">skeletal</option>
+                  <option value="opt_graph">opt_graph</option>
+                </select>
+              </label>
+              <div id="dynamic-facets-wrap" class="dynamic-facets-wrap"></div>
+            </div>
+          </details>
+          </div>
+          <div class="btn-row">
+            <label class="inline-check" style="margin:0;">
+              <input id="q-random" type="checkbox">
+              <span>Random Sample</span>
+            </label>
+            <div id="domain-presets-wrap" class="domain-presets-wrap"></div>
+          </div>
+          <div class="btn-row">
+            <button id="btn-query" class="btn primary" type="button">Query &amp; Add to Cart</button>
+            <button id="btn-clear-cart" class="btn" type="button">Clear Cart</button>
+          </div>
+          <div id="query-status" class="status-msg"></div>
+        </div>
+
+        <div class="panel-box">
+          <h2>Cart &amp; Export (<span id="cart-count">0</span>)</h2>
+          <label id="opt-appendix-wrap" class="inline-check">
+            <input id="opt-appendix" type="checkbox" checked>
+            <span id="opt-appendix-label">Include Answer Key &amp; ER Appendix</span>
+          </label>
+          <label class="inline-check">
+            <input id="opt-notes-appendix" type="checkbox">
+            <span>Include Personal Notes Appendix</span>
+          </label>
+          <div class="row-2" style="align-items:end; margin-bottom:6px;">
+            <label>Time Limit (min)
+              <input id="opt-time-limit" type="number" min="0" placeholder="0 = untimed">
+            </label>
+            <label class="inline-check" style="margin-bottom:5px;">
+              <input id="opt-auto-submit" type="checkbox" checked>
+              <span>Auto-submit at 00:00</span>
+            </label>
+          </div>
+          <div class="btn-row">
+            <button id="btn-export-pdf" class="btn primary" type="button">Export PDF</button>
+            <button id="btn-toggle-practice" class="btn" type="button">Practice Online</button>
+            <button id="btn-present-mode" class="btn" type="button">Presentation Mode</button>
+          </div>
+          <div id="export-status" class="status-msg"></div>
+          <div class="quick-add-wrap">
+            <input id="quick-qid-input" type="text" placeholder="Quick-add QID (all domains)..." autocomplete="off">
+            <div id="quick-qid-dropdown" class="qid-dropdown hidden"></div>
+          </div>
+          <ul id="cart-list" class="cart-list"></ul>
+        </div>
+      </aside>
+
+      <section class="preview-pane">
+        <div id="practice-banner" class="practice-banner hidden no-print">
+          <span>Interactive Practice Mode — Select A, B, C, or D for each question.</span>
+          <button id="btn-submit-practice" class="btn primary" type="button">Submit &amp; Grade</button>
+        </div>
+        <div id="grade-summary" class="grade-summary hidden no-print"></div>
+        <div id="cart-preview" class="print-sheet">
+          <p class="empty-hint">Query questions or load from Screenshot Locate to populate the paper cart.</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- TAB 2: SCREENSHOT LOCATE -->
+    <section id="tab-locate" class="tab-panel">
+      <div class="locate-bar">
+        <div class="locate-search-row">
+          <input id="locate-qid-input" type="text" placeholder="Search by Question ID / Number (e.g. s23 12 q6, pb 2025 q12, tmua 2022 p1 5)..." autocomplete="off">
+          <select id="locate-scope" aria-label="Search scope">
+            <option value="current" selected>Current Domain</option>
+            <option value="all">All Domains</option>
+          </select>
+          <button id="btn-locate-qid" class="btn primary" type="button">Search ID</button>
+        </div>
+        <div id="drop-zone" class="drop-zone">
+          <strong>Press Ctrl+V</strong> anywhere on this tab to paste a screenshot, or select an image file:
+          <input id="locate-file" type="file" accept="image/*">
+        </div>
+        <div id="locate-status" class="status-msg"></div>
+      </div>
+      <div id="locate-results" class="locate-results"></div>
+    </section>
+
+    <!-- TAB 3: PAIN FIELD & OFFLINE SYNC -->
+    <section id="tab-pain" class="tab-panel">
+      <div class="pain-top-bar">
+        <div>
+          <h2 style="margin:0;border:none;padding:0;font-size:15px;">Pain Field &amp; Analytics (<span id="acc-domain-label">-</span>)</h2>
+        </div>
+        <div class="btn-row">
+          <button id="btn-open-sync" class="btn sm" type="button">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" style="vertical-align:-1px;margin-right:4px;"><path d="M2 8h12M10 4l4 4-4 4"/></svg>Offline Sync
+          </button>
+          <button id="btn-refresh-pain" class="btn sm" type="button">Refresh</button>
+        </div>
+      </div>
+
+      <div class="pain-kpi-strip">
+        <div class="pain-kpi-card">
+          <div class="pain-kpi-label">Tests</div>
+          <div id="kpi-tests" class="pain-kpi-val">0</div>
+          <div class="pain-kpi-sub">Completed runs</div>
+        </div>
+        <div class="pain-kpi-card">
+          <div class="pain-kpi-label">Latest Accuracy</div>
+          <div id="kpi-latest" class="pain-kpi-val">—</div>
+          <div id="kpi-latest-delta" class="pain-kpi-sub">vs avg</div>
+        </div>
+        <div class="pain-kpi-card">
+          <div class="pain-kpi-label">Average Accuracy</div>
+          <div id="kpi-avg" class="pain-kpi-val">—</div>
+          <div class="pain-kpi-sub">Rolling mean</div>
+        </div>
+        <div class="pain-kpi-card">
+          <div class="pain-kpi-label">Hottest Topic</div>
+          <div id="kpi-hottest" class="pain-kpi-val">—</div>
+          <div id="kpi-hottest-sub" class="pain-kpi-sub">No active pain</div>
+        </div>
+      </div>
+
+      <div class="panel-box mb-md">
+        <div class="panel-head">
+          <h2>Accuracy Trend</h2>
+          <span class="note-mode-group" id="acc-mode-toggle">
+            <button type="button" class="btn sm note-mode-btn active" data-acc-mode="test">By Test</button>
+            <button type="button" class="btn sm note-mode-btn" data-acc-mode="day">By Day</button>
+          </span>
+        </div>
+        <div id="acc-chart-wrap" class="echarts-box"></div>
+      </div>
+
+      <div class="panel-box mb-md">
+        <div class="panel-head">
+          <h2>Topic Pain Heatmap (Primary 1.0 / Secondary 0.5)</h2>
+          <span class="note-mode-group" id="pain-view-toggle">
+            <button type="button" class="btn sm note-mode-btn active" data-pain-view="treemap">Treemap</button>
+            <button type="button" class="btn sm note-mode-btn" data-pain-view="matrix">Matrix</button>
+          </span>
+        </div>
+        <div id="pain-structured-note" class="status-msg hidden">Structured domains are indexed by paper &amp; question number (no syllabus chapter tags). Use Attempt Record Board and Accuracy History.</div>
+        <div id="pain-chart-wrap" class="echarts-box tall"></div>
+      </div>
+
+      <div class="panel-box mb-md">
+        <div class="panel-head">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <h2 style="margin:0;border:none;padding:0;">Active Pain Questions</h2>
+            <span id="pain-topic-chip" class="filter-chip hidden">
+              <span id="pain-topic-chip-text"></span>
+              <button id="btn-clear-pain-topic" type="button" title="Clear filter">x</button>
+            </span>
+          </div>
+          <button id="btn-add-topic-pain" class="btn sm primary hidden" type="button">Add Topic Pain to Cart</button>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr><th>Question ID</th><th>Syllabus</th><th>Attempts</th><th>Last</th><th>Pain</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="pain-q-body"></tbody>
+        </table>
+      </div>
+
+      <div class="panel-box mt-lg">
+        <div class="panel-head">
+          <h2>Attempt Record Board (<span id="records-count">0</span>)</h2>
+          <div class="btn-row">
+            <button id="btn-filter-all" class="btn sm primary" type="button">All</button>
+            <button id="btn-filter-fail" class="btn sm" type="button">Failed Only</button>
+            <button id="btn-reset-records" class="btn sm" type="button">Clear All Records</button>
+          </div>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr><th>Question ID</th><th>Syllabus</th><th>Attempts</th><th>Last Result</th><th>Last Date</th><th>Pain</th></tr>
+          </thead>
+          <tbody id="records-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 4: SAVED BANK -->
+    <section id="tab-saved" class="tab-panel">
+      <div class="saved-workspace">
+        <aside id="saved-sidebar" class="saved-sidebar no-print">
+          <div class="saved-side-sec">
+            <div class="saved-side-title">Smart Filters</div>
+            <div id="saved-smart-filters" class="saved-smart-list"></div>
+          </div>
+          <div class="saved-side-sec">
+            <div class="saved-side-title">Auto Syllabus Tree</div>
+            <div id="saved-tree-list" class="saved-tree-list"></div>
+          </div>
+          <div class="saved-side-sec">
+            <div class="saved-side-title">Tags</div>
+            <div class="saved-new-tag-row">
+              <input id="saved-new-tag-input" type="text" placeholder="+ New tag...">
+              <button id="btn-saved-new-tag" class="btn sm" type="button">Add</button>
+            </div>
+            <div id="saved-tags-list" class="saved-tags-list"></div>
+          </div>
+        </aside>
+
+        <div class="saved-main">
+          <div class="saved-toolbar">
+            <div class="saved-toolbar-row">
+              <button id="btn-saved-sidebar-toggle" class="btn sm saved-mobile-toggle" type="button">Filters</button>
+              <input id="saved-search-input" class="saved-search-input" type="text" placeholder="Search QID, syllabus code, or note...">
+              <select id="saved-sort-select" class="saved-sort-select" aria-label="Sort saved questions">
+                <option value="newest">Newest Saved</option>
+                <option value="syllabus">Syllabus Order</option>
+                <option value="qid">QID</option>
+                <option value="has_note">Has Note First</option>
+              </select>
+              <button id="btn-saved-select-all" class="btn sm" type="button">Select All Filtered</button>
+              <button id="btn-saved-add-all" class="btn sm primary" type="button">Add All Filtered to Cart</button>
+            </div>
+            <div id="saved-active-chips" class="saved-active-chips hidden"></div>
+          </div>
+
+          <div id="saved-batch-bar" class="saved-batch-bar hidden">
+            <strong id="saved-batch-count">0 selected</strong>
+            <div class="saved-batch-actions">
+              <select id="batch-tag-select" aria-label="Tag for batch action">
+                <option value="">Choose tag...</option>
+              </select>
+              <input id="batch-tag-new" type="text" placeholder="or new tag...">
+              <button id="btn-batch-add-tag" class="btn sm" type="button">+ Add Tag</button>
+              <button id="btn-batch-rm-tag" class="btn sm" type="button">Remove Tag</button>
+              <button id="btn-batch-cart" class="btn sm primary" type="button">+ Cart</button>
+              <button id="btn-batch-remove" class="btn sm" type="button">Remove Selected</button>
+              <button id="btn-batch-clear" class="btn sm" type="button">Clear Selection</button>
+            </div>
+          </div>
+
+          <div id="saved-bank-list" class="saved-bank-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="note-focus-modal" class="modal-backdrop hidden no-print">
+    <div class="modal-dialog note-focus-dialog">
+      <div class="note-focus-top">
+        <div class="note-focus-info">
+          <img id="note-focus-thumb" class="note-focus-thumb" src="" alt="">
+          <div>
+            <div><strong id="note-focus-qid"></strong> <span id="note-focus-meta" class="muted"></span></div>
+            <div id="note-focus-tags" class="saved-chip-row"></div>
+          </div>
+        </div>
+        <div class="note-focus-controls">
+          <span class="note-mode-group" id="note-focus-modes">
+            <button type="button" class="btn sm note-mode-btn" data-focus-mode="edit">Edit</button>
+            <button type="button" class="btn sm note-mode-btn" data-focus-mode="split">Split</button>
+            <button type="button" class="btn sm note-mode-btn" data-focus-mode="preview">Preview</button>
+          </span>
+        </div>
+      </div>
+      <div id="note-focus-panes" class="note-focus-panes" data-mode="split">
+        <textarea id="note-focus-ta" class="note-focus-ta" placeholder="Write Markdown + $LaTeX$..."></textarea>
+        <div id="note-focus-preview" class="md-note note-focus-preview"></div>
+      </div>
+      <div class="note-focus-footer">
+        <span id="note-focus-counts" class="muted">0 words · 0 chars</span>
+        <div class="btn-row">
+          <button id="btn-note-focus-close" class="btn sm" type="button">Close</button>
+          <button id="btn-note-focus-save" class="btn sm primary" type="button">Save (Ctrl+Enter)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="question-detail-modal" class="modal-backdrop hidden no-print">
+    <div class="modal-dialog detail-dialog">
+      <div class="modal-header">
+        <div id="detail-header-meta" class="detail-header-meta"></div>
+        <div class="modal-actions">
+          <button id="btn-detail-edit-meta" class="btn sm hidden" type="button">Edit Meta</button>
+          <button id="btn-detail-save" class="btn sm" type="button">Save</button>
+          <button id="btn-detail-cart" class="btn sm primary" type="button">Add to Cart</button>
+          <button id="btn-detail-close" class="btn sm" type="button">X</button>
+        </div>
+      </div>
+      <div id="detail-meta-editor" class="detail-meta-editor hidden"></div>
+      <div id="detail-body" class="detail-body"></div>
+    </div>
+  </div>
+
+  <div id="offline-sync-modal" class="modal-backdrop drawer-backdrop hidden no-print">
+    <div class="modal-dialog pain-sync-drawer">
+      <div class="modal-header">
+        <strong>Offline Score Sync (Printed Paper Sets)</strong>
+        <button id="btn-sync-close" class="btn sm" type="button">X</button>
+      </div>
+      <div class="detail-body">
+        <label>Wrong Question IDs (comma or newline separated)
+          <textarea id="sync-wrong" rows="5" placeholder="9702_s23_qp_12_q04&#10;9702_w23_qp_12_q24"></textarea>
+        </label>
+        <label>Correct Question IDs (comma or newline separated)
+          <textarea id="sync-correct" rows="5" placeholder="9702_s23_qp_12_q01"></textarea>
+        </label>
+        <button id="btn-sync" class="btn primary" type="button">Sync Results to User State</button>
+        <div id="sync-status" class="status-msg"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=20261221_10"></script>
+</body>
+</html>

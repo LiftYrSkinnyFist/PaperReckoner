@@ -1,0 +1,189 @@
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.modal-dialog {
+  background: #fff;
+  border: 1px solid #333;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.note-focus-dialog {
+  width: 85vw;
+  max-width: 1240px;
+  height: 75vh;
+  max-height: 75vh;
+}
+.note-focus-top {
+  padding: 10px 16px;
+  border-bottom: 1px solid #ddd;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.note-focus-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.note-focus-thumb {
+  width: 96px;
+  max-height: 56px;
+  object-fit: contain;
+  border: 1px solid #ddd;
+  background: #fff;
+  cursor: pointer;
+}
+.note-focus-panes {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 16px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.note-focus-panes[data-mode="live"] .note-focus-ta,
+.note-focus-panes[data-mode="live"] .note-focus-preview { display: none; }
+.note-focus-panes[data-mode="raw"] .note-focus-live,
+.note-focus-panes[data-mode="raw"] .note-focus-preview { display: none; }
+.note-focus-panes[data-mode="split"] .note-focus-live { display: none; }
+.note-focus-panes[data-mode="split"] {
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+}
+.note-focus-live {
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  border: 1px solid #d4d4d4;
+  background: #fff;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.lp-block {
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  cursor: text;
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+.lp-block:hover {
+  background: #fafafa;
+  border-color: #e5e7eb;
+}
+.lp-block.lp-active {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+.lp-ta {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid #999;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  overflow: hidden;
+  background: #fff;
+  outline: none;
+}
+.lp-ta:focus {
+  border-color: #111;
+}
+.lp-math-strip {
+  margin-top: 4px;
+  padding: 6px 10px;
+  border: 1px solid #e5e7eb;
+  border-left: 2px solid #111;
+  background: #fafafa;
+}
+.note-focus-ta {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #bbb;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+  background: #fff;
+}
+.note-focus-preview {
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #d4d4d4;
+  border-left: 2px solid #bbb;
+  background: #fafafa;
+  overflow-y: auto;
+}
+.note-focus-footer {
+  padding: 10px 16px;
+  border-top: 1px solid #ddd;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.note-mode-group {
+  display: inline-flex;
+  border: 1px solid #bbb;
+  background: #fff;
+}
+.note-mode-btn {
+  border: none !important;
+  border-right: 1px solid #ddd !important;
+  background: #fff;
+  color: #333;
+  padding: 3px 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.note-mode-btn:last-child { border-right: none !important; }
+.note-mode-btn.active { background: #111; color: #fff; }
+.btn-expand-note-inline {
+  border: 1px solid #ccc;
+  background: #fff;
+  color: #333;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.6;
+}
+.btn-expand-note-inline:hover,
+.btn-expand-note-inline:focus {
+  opacity: 1;
+  border-color: #111;
+  color: #111;
+}
+@media (max-width: 640px) {
+  .note-focus-panes[data-mode="split"] {
+    grid-template-columns: 1fr;
+  }
+  .note-focus-preview {
+    border-left: 1px solid #d4d4d4;
+  }
+}

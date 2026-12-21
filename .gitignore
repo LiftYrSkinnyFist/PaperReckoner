@@ -1,0 +1,39 @@
+# Secrets & local environment
+api_key.env
+.env
+*.env
+
+# Copyrighted / local question banks (keep bundled demo_sample)
+domains/*
+!domains/demo_sample/
+!domains/demo_sample/**
+
+# Personal user state, progress, notes & caches
+user_data/
+_cache/
+**/_cache/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Generated PDFs & exports
+sets/*.pdf
+**/sets/*.pdf
+
+# Python & IDE artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+.obsidian/
+.vscode/
+.idea/
+
+# Logs & scratch files
+debug.log
+*.log
+verify_*.py
+test_locate.py
+tmp_*

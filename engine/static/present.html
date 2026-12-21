@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PaperReckoner — Presentation Mode</title>
+  <link rel="stylesheet" href="/static/present.css?v=20261213_2">
+</head>
+<body>
+  <header class="pr-topbar">
+    <div class="pr-left">
+      <strong id="pr-domain">PRESENTATION</strong>
+      <span id="pr-slide-counter" class="pr-counter">Slide 0 / 0</span>
+      <span class="pr-norecord">PRESENTATION MODE — NOT RECORDED</span>
+    </div>
+    <div class="pr-controls">
+      <label class="pr-jump-lbl">Jump:
+        <select id="pr-jump"></select>
+      </label>
+      <button id="btn-prev" type="button" class="btn-sec">Prev</button>
+      <button id="btn-next" type="button" class="btn-sec">Next</button>
+      <button id="btn-fullscreen" type="button" class="btn-sec">Fullscreen</button>
+    </div>
+  </header>
+
+  <main class="pr-stage">
+    <section id="pr-slide" class="pr-slide">
+      <div class="pr-meta-row">
+        <span id="pr-qnum" class="pr-qnum">Question 1</span>
+        <div class="pr-meta-right">
+          <span id="pr-ext-badge" class="pr-ext hidden">EXT</span>
+          <span id="pr-qid" class="pr-qid"></span>
+        </div>
+      </div>
+
+      <div class="pr-img-wrap">
+        <img id="pr-qimg" class="pr-qimg" src="" alt="">
+      </div>
+
+      <div class="pr-actions-bar">
+        <div id="pr-opts" class="pr-opts"></div>
+        <div class="pr-util-btns">
+          <button id="btn-reveal" type="button" class="btn-prim">Reveal Answer</button>
+          <button id="btn-reset" type="button" class="btn-sec">Reset Slide</button>
+        </div>
+      </div>
+
+      <div id="pr-feedback" class="pr-feedback hidden"></div>
+      <div id="pr-er-box" class="pr-er-box hidden"></div>
+    </section>
+  </main>
+
+  <footer class="pr-footer-hints">
+    Shortcuts: Left/Right or PgUp/PgDn (Slide) · A–H (Select) · Space (Reveal) · R (Reset) · F (Fullscreen)
+  </footer>
+
+  <script src="/static/present.js?v=20261213_2"></script>
+</body>
+</html>

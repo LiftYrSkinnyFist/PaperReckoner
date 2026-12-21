@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PaperReckoner — Practice Window</title>
+  <link rel="stylesheet" href="/static/katex/katex.min.css">
+  <link rel="stylesheet" href="/static/note_focus.css?v=20261218_1">
+  <link rel="stylesheet" href="/static/practice.css?v=20261221_5">
+  <script src="/static/katex/katex.min.js"></script>
+  <script src="/static/katex/auto-render.min.js"></script>
+  <script src="/static/vendor/marked.min.js"></script>
+  <script src="/static/vendor/purify.min.js"></script>
+  <script src="/static/note_focus.js?v=20261221_5"></script>
+</head>
+<body>
+  <header class="p-topbar">
+    <div class="p-title-group">
+      <strong id="p-domain">PRACTICE</strong>
+      <span id="p-subtitle" class="muted">Loading set...</span>
+    </div>
+    <div class="p-controls">
+      <span id="p-progress" class="badge">0 / 0</span>
+      <span id="p-timer" class="badge">00:00</span>
+      <button id="btn-pause" type="button" class="btn-sec">Pause</button>
+      <button id="btn-submit" type="button" class="btn-prim">Submit &amp; Grade</button>
+    </div>
+  </header>
+
+  <div id="p-score-banner" class="score-banner hidden"></div>
+
+  <div class="p-layout">
+    <main id="p-questions" class="p-main"></main>
+    <aside class="p-sidebar">
+      <div class="nav-title">Question Navigator</div>
+      <div id="p-nav-grid" class="nav-grid"></div>
+    </aside>
+  </div>
+
+  <script src="/static/practice.js?v=20261221_8"></script>
+</body>
+</html>
