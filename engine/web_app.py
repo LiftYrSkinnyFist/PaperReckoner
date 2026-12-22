@@ -1930,11 +1930,17 @@ def api_create_practice_session(req: PracticeSessionRequest, domain: str | None 
     ]
     items: list[dict] = []
     idx_cache: dict[str, dict[str, dict]] = {}
+    dom_meta_cache: dict[str, tuple[dict[str, Path], str, dict, str]] = {}
     for it in raw_items:
         it_dom = resolve_domain(str(it.get("domain") or dom))[0]
-        _, it_paths = resolve_domain(it_dom)
-        it_sch = me.load_schema(it_dom)
-        it_fmt = str(it_sch.get("format_type") or "mcq")
+        if it_dom not in dom_meta_cache:
+            _, p_obj = resolve_domain(it_dom)
+            sch_obj = me.load_schema(it_dom)
+            fmt_s = str(sch_obj.get("format_type") or "mcq")
+            prof_obj = _get_domain_info_obj(it_dom).get("profile") or {}
+            er_lbl_s = _get_er_label(it_dom)
+            dom_meta_cache[it_dom] = (p_obj, fmt_s, prof_obj, er_lbl_s)
+        it_paths, it_fmt, it_profile, it_er_lbl = dom_meta_cache[it_dom]
         if it_dom not in idx_cache:
             idx_cache[it_dom] = {q["id"]: q for q in me.load_index(it_dom).get("questions", [])}
         qid = str(it["qid"])
@@ -1951,7 +1957,6 @@ def api_create_practice_session(req: PracticeSessionRequest, domain: str | None 
         has_ms = ms_file.is_file()
         has_er = er_file.is_file()
         has_q_crop = (it_paths["assets"] / "q_crops" / f"{qid}.png").is_file()
-        it_profile = _get_domain_info_obj(it_dom).get("profile") or {}
         it_render_mode = str(it_profile.get("effective_render_mode") or "vector_pdf")
         it_body_md: str | None = None
         it_ans = str(q_meta.get("answer") or "").strip().upper()

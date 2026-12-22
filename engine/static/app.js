@@ -1374,6 +1374,41 @@
     renderCart();
   });
 
+  function openPlaceholderWindow(title, msg) {
+    const win = window.open("about:blank", "_blank");
+    if (win) {
+      try {
+        win.document.open();
+        win.document.write(
+          `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtmlText(title)}</title>` +
+          `<style>body{font-family:Arial,sans-serif;padding:32px;color:#333;background:#fafafa;}</style>` +
+          `</head><body><p>${escapeHtmlText(msg)}</p></body></html>`
+        );
+        win.document.close();
+      } catch (_) {}
+    }
+    return win;
+  }
+
+  function closePlaceholderWindow(win) {
+    try {
+      if (win && !win.closed) win.close();
+    } catch (_) {}
+  }
+
+  function renderFallbackLink(statusEl, label, url, downloadName = null) {
+    if (!statusEl) return;
+    statusEl.innerHTML = "";
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    if (downloadName) a.download = downloadName;
+    a.textContent = label;
+    a.style.textDecoration = "underline";
+    statusEl.appendChild(a);
+  }
+
   // === Export PDF ===
   document.getElementById("btn-export-pdf").addEventListener("click", async () => {
     const status = document.getElementById("export-status");
@@ -1381,55 +1416,70 @@
       status.textContent = "Cart is empty.";
       return;
     }
+    const win = openPlaceholderWindow("Exporting PDF...", "Preparing your PDF export...");
     status.textContent = "Rendering A4 PDF via Playwright...";
-    const res = await fetch(apiUrl("/api/export_pdf"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        domain: state.domain,
-        ids: state.cart.map((x) => x.id),
-        items: state.cart.map((x) => ({ domain: x.domain || state.domain, qid: x.id })),
-        include_appendix: document.getElementById("opt-appendix").checked,
-        include_notes: Boolean(document.getElementById("opt-notes-appendix")?.checked),
-        custom_css: state.customCssText,
-      }),
-    });
+    try {
+      const res = await fetch(apiUrl("/api/export_pdf"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          domain: state.domain,
+          ids: state.cart.map((x) => x.id),
+          items: state.cart.map((x) => ({ domain: x.domain || state.domain, qid: x.id })),
+          include_appendix: document.getElementById("opt-appendix").checked,
+          include_notes: Boolean(document.getElementById("opt-notes-appendix")?.checked),
+          custom_css: state.customCssText,
+        }),
+      });
 
-    if (res.status === 503) {
-      const fb = await res.json();
-      status.textContent = "Playwright unavailable; opening printable HTML fallback.";
-      const win = window.open(fb.html_url, "_blank");
-      if (win) win.addEventListener("load", () => win.print());
-      return;
-    }
-    if (!res.ok) {
-      const err = await res.json();
-      status.textContent = `Export failed: ${err.detail || res.status}`;
-      return;
-    }
+      if (res.status === 503) {
+        const fb = await res.json();
+        status.textContent = "Playwright unavailable; opening printable HTML fallback.";
+        if (win && !win.closed) {
+          win.location.href = fb.html_url;
+        } else {
+          renderFallbackLink(status, "Open PDF Fallback", fb.html_url);
+        }
+        return;
+      }
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        closePlaceholderWindow(win);
+        status.textContent = `Export failed: ${err.detail || res.status}`;
+        return;
+      }
 
-    const blob = await res.blob();
-    const cd = res.headers.get("Content-Disposition") || "";
-    const m = cd.match(/filename="?([^"]+)"?/);
-    const fname = m ? m[1] : "paperreckoner_set.pdf";
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fname;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    status.textContent = `Exported ${fname} (${Math.round(blob.size / 1024)} KB).`;
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename="?([^"]+)"?/);
+      const fname = m ? m[1] : "paperreckoner_set.pdf";
+      const url = URL.createObjectURL(blob);
+      if (win && !win.closed) {
+        win.location.href = url;
+        status.textContent = `Exported ${fname} (${Math.round(blob.size / 1024)} KB).`;
+      } else {
+        renderFallbackLink(status, `Open PDF (${fname})`, url, fname);
+      }
+    } catch (err) {
+      closePlaceholderWindow(win);
+      status.textContent = `Export failed: ${err && err.message ? err.message : String(err)}`;
+    }
   });
 
   // === Practice Online ===
   async function launchCartWindow(routePath, windowPrefix) {
+    const status = document.getElementById("export-status");
     const cart = state.cart || [];
     if (!cart.length) {
-      alert("Query or build a question set first.");
+      if (status) status.textContent = "Query or build a question set first.";
       return;
     }
+    const isPresent = routePath === "/present";
+    const fallbackLabel = isPresent ? "Open Presentation" : "Open Practice";
+    const win = openPlaceholderWindow(
+      isPresent ? "Presentation Mode" : "Practice Mode",
+      "Preparing your set..."
+    );
     const dom = state.domain || document.getElementById("domain-select")?.value || "";
     const items = cart.map((q) => ({
       domain: q.domain || dom,
@@ -1456,16 +1506,24 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ domain: dom, qids, items, choicesMap, extMap, time_limit_min: timeLimitMin, auto_submit: autoSubmit }),
       });
-      if (sres.ok) {
-        const sdata = await sres.json();
-        sid = sdata.sid || sid;
-        if (Array.isArray(sdata.items) && sdata.items.length) {
-          sessionItems = sdata.items;
-        }
-        if (sdata.choicesMap) sessionChoicesMap = sdata.choicesMap;
-        if (sdata.extMap) sessionExtMap = sdata.extMap;
+      if (!sres.ok) {
+        const errData = await sres.json().catch(() => ({}));
+        closePlaceholderWindow(win);
+        if (status) status.textContent = `Launch failed: ${errData.detail || sres.status}`;
+        return;
       }
-    } catch (_) {}
+      const sdata = await sres.json();
+      sid = sdata.sid || sid;
+      if (Array.isArray(sdata.items) && sdata.items.length) {
+        sessionItems = sdata.items;
+      }
+      if (sdata.choicesMap) sessionChoicesMap = sdata.choicesMap;
+      if (sdata.extMap) sessionExtMap = sdata.extMap;
+    } catch (err) {
+      closePlaceholderWindow(win);
+      if (status) status.textContent = `Launch failed: ${err && err.message ? err.message : String(err)}`;
+      return;
+    }
     const payload = JSON.stringify({
       domain: dom, qids, items: sessionItems, choicesMap: sessionChoicesMap, extMap: sessionExtMap,
       time_limit_min: timeLimitMin, auto_submit: autoSubmit,
@@ -1476,14 +1534,11 @@
       ? `&t=${timeLimitMin}&auto=${autoSubmit ? 1 : 0}`
       : "";
     const url = `${routePath}?sid=${encodeURIComponent(sid)}${extraQ}`;
-    const w = window.open(
-      url,
-      windowPrefix + sid,
-      "popup=yes,width=1360,height=900,left=80,top=40,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes"
-    );
-    if (!w) {
-      alert("Popup blocked. Please allow popups for 127.0.0.1:8702.");
-      window.open(url, "_blank");
+    if (win && !win.closed) {
+      try { win.name = windowPrefix + sid; } catch (_) {}
+      win.location.href = url;
+    } else {
+      renderFallbackLink(status, fallbackLabel, url);
     }
   }
 
