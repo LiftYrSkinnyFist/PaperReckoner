@@ -139,6 +139,8 @@
     let panes = null;
     const modeBtns = {};
 
+    let saveErrEl = null;
+    let saveBtnRef = null;
     if (isCompact) {
       const taWrap = document.createElement("div");
       taWrap.className = "saved-inline-ta-wrap";
@@ -196,7 +198,11 @@
       saveBtn.type = "button";
       saveBtn.className = "btn sm primary";
       saveBtn.textContent = "Save";
-      rightBtns.append(cancelBtn, saveBtn);
+      saveBtnRef = saveBtn;
+      saveErrEl = document.createElement("span");
+      saveErrEl.className = "note-save-error hidden";
+      saveErrEl.style.cssText = "color:#b91c1c;font-size:11px;margin-right:6px;";
+      rightBtns.append(saveErrEl, cancelBtn, saveBtn);
       toolbar.append(hint, rightBtns);
       editBox.append(taWrap, toolbar);
 
@@ -246,7 +252,11 @@
       saveBtn.type = "button";
       saveBtn.className = "btn sm primary";
       saveBtn.textContent = "Save";
-      rightBtns.append(cancelBtn, saveBtn);
+      saveBtnRef = saveBtn;
+      saveErrEl = document.createElement("span");
+      saveErrEl.className = "note-save-error hidden";
+      saveErrEl.style.cssText = "color:#b91c1c;font-size:11px;margin-right:6px;";
+      rightBtns.append(saveErrEl, cancelBtn, saveBtn);
       toolbar.append(modeGroup, rightBtns);
       editBox.append(panes, toolbar);
 
@@ -323,18 +333,42 @@
 
     async function commitSave() {
       const nextVal = String(ta.value || "").replace(/\r\n?/g, "\n");
+      if (saveErrEl) {
+        saveErrEl.textContent = "";
+        saveErrEl.classList.add("hidden");
+      }
       if (nextVal !== currentNote) {
-        const r = await fetch(`/api/bookmarks/note?domain=${encodeURIComponent(dom)}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ domain: dom, qid, note: nextVal }),
-        });
-        if (!r.ok) return;
-        currentNote = nextVal;
-        if (dom === state.domain) {
-          state.bookmarks[qid] = nextVal;
+        if (saveBtnRef) {
+          saveBtnRef.disabled = true;
+          saveBtnRef.textContent = "Saving...";
         }
-        if (typeof onSaved === "function") onSaved(nextVal);
+        try {
+          const r = await fetch(`/api/bookmarks/note?domain=${encodeURIComponent(dom)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ domain: dom, qid, note: nextVal }),
+          });
+          if (!r.ok) {
+            const errData = await r.json().catch(() => ({}));
+            throw new Error(errData.detail || `Save failed (HTTP ${r.status})`);
+          }
+          currentNote = nextVal;
+          if (dom === state.domain) {
+            state.bookmarks[qid] = nextVal;
+          }
+          if (typeof onSaved === "function") onSaved(nextVal);
+        } catch (err) {
+          if (saveErrEl) {
+            saveErrEl.textContent = err && err.message ? err.message : "Save failed";
+            saveErrEl.classList.remove("hidden");
+          }
+          return;
+        } finally {
+          if (saveBtnRef) {
+            saveBtnRef.disabled = false;
+            saveBtnRef.textContent = "Save";
+          }
+        }
       }
       setOpen(false);
     }
@@ -3377,6 +3411,9 @@
       noteSlot.appendChild(
         createSavedNoteWidget(d.domain, d.qid, st.note || "", () => {
           refreshSavedBankCount();
+          if (document.getElementById("tab-saved")?.classList.contains("active")) {
+            loadSavedBank();
+          }
         })
       );
     }

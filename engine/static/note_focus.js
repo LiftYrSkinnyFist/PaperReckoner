@@ -8,13 +8,15 @@
       .replace(/'/g, "&#39;");
   }
 
-  function renderSavedNoteMarkdown(rawText) {
+  function renderSavedNoteMarkdown(rawText, domainOverride = null) {
     const raw = rawText == null ? "" : String(rawText);
     if (!raw.trim()) return "";
 
     if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
       return `<span class="md-note-fallback">${escapeHtmlText(raw)}</span>`;
     }
+
+    const activeDom = domainOverride || (focusModalCtx && focusModalCtx.domain) || "";
 
     const mathStore = [];
     const saveMath = (expr) => {
@@ -29,15 +31,49 @@
       (m, pre, body) => pre + saveMath(`$${body}$`)
     );
 
+    // Support Obsidian wiki-embed: ![[filename.ext]] or ![[filename.ext|360]]
+    protectedText = protectedText.replace(
+      /!\[\[([^\]|]+?)(?:\|(\d+))?\]\]/g,
+      (_, fnameRaw, widthRaw) => {
+        const fname = String(fnameRaw || "").trim();
+        if (!fname || fname.includes("..") || fname.includes("/") || fname.includes("\\")) {
+          return `<span class="md-note-img-missing">Missing image: ${escapeHtmlText(fname)}</span>`;
+        }
+        if (!activeDom) {
+          return `<span class="md-note-img-missing">Missing image: ${escapeHtmlText(fname)}</span>`;
+        }
+        const url = `/api/notes/assets/${encodeURIComponent(activeDom)}/${encodeURIComponent(fname)}`;
+        const wAttr = widthRaw ? ` style="width:${Number(widthRaw)}px;max-width:100%;height:auto;"` : "";
+        return `<img src="${url}" alt="${escapeHtmlText(fname)}" data-note-filename="${escapeHtmlText(fname)}"${wAttr}>`;
+      }
+    );
+
     let parsed = marked.parse(protectedText, { gfm: true, breaks: true });
     parsed = parsed.replace(/@@PR_MATH_(\d+)@@/g, (_, idxStr) => {
       const orig = mathStore[Number(idxStr)] || "";
       return orig.replace(/</g, "&lt;").replace(/>/g, "&gt;");
     });
 
-    const cleanHtml = DOMPurify.sanitize(parsed, { USE_PROFILES: { html: true } });
+    const cleanHtml = DOMPurify.sanitize(parsed, {
+      USE_PROFILES: { html: true },
+      ADD_ATTR: ["data-note-filename"],
+    });
     const tmp = document.createElement("div");
     tmp.innerHTML = cleanHtml;
+    tmp.querySelectorAll("img").forEach((img) => {
+      const src = (img.getAttribute("src") || "").trim();
+      const ok = src.startsWith("/api/notes/assets/") || src.startsWith("data:image/");
+      if (!ok) {
+        img.remove();
+        return;
+      }
+      img.classList.add("md-note-img");
+      img.removeAttribute("onerror");
+      if (!img.getAttribute("data-note-filename")) {
+        const tail = src.split("/").pop() || img.getAttribute("alt") || "image";
+        img.setAttribute("data-note-filename", decodeURIComponent(tail));
+      }
+    });
     tmp.querySelectorAll("a").forEach((a) => {
       a.setAttribute("target", "_blank");
       a.setAttribute("rel", "noopener noreferrer");
@@ -53,6 +89,147 @@
     }
     return tmp.innerHTML;
   }
+
+  function ensureImgLightbox() {
+    let lb = document.getElementById("pr-img-lightbox");
+    if (!lb) {
+      lb = document.createElement("div");
+      lb.id = "pr-img-lightbox";
+      lb.className = "pr-img-lightbox hidden";
+      lb.innerHTML = '<img id="pr-img-lightbox-img" src="" alt="">';
+      lb.addEventListener("click", () => lb.classList.add("hidden"));
+      document.body.appendChild(lb);
+    }
+    return lb;
+  }
+
+  // Global delegated handlers for broken note images & click-to-zoom lightbox
+  document.addEventListener(
+    "error",
+    (e) => {
+      const t = e.target;
+      if (t && t.tagName === "IMG" && t.classList.contains("md-note-img")) {
+        const fname = t.getAttribute("data-note-filename") || t.getAttribute("alt") || "image";
+        const span = document.createElement("span");
+        span.className = "md-note-img-missing";
+        span.textContent = `Missing image: ${fname}`;
+        t.replaceWith(span);
+      }
+    },
+    true
+  );
+
+  document.addEventListener("click", (e) => {
+    const t = e.target;
+    if (t && t.tagName === "IMG" && t.classList.contains("md-note-img")) {
+      e.stopPropagation();
+      const lb = ensureImgLightbox();
+      const lbImg = document.getElementById("pr-img-lightbox-img");
+      if (lbImg) lbImg.src = t.currentSrc || t.src;
+      lb.classList.remove("hidden");
+    }
+  });
+
+  async function uploadNoteImageFile(file, domain) {
+    if (!file || !domain) return null;
+    const fd = new FormData();
+    fd.append("domain", domain);
+    fd.append("file", file);
+    const res = await fetch("/api/notes/assets/upload", { method: "POST", body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || `Upload failed (${res.status})`);
+    }
+    return data;
+  }
+
+  function insertTextAtCursor(ta, snippet) {
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    const before = ta.value.slice(0, start);
+    const after = ta.value.slice(end);
+    const prefix = before && !before.endsWith("\n") ? "\n" : "";
+    const suffix = after && !after.startsWith("\n") ? "\n" : "";
+    const ins = `${prefix}${snippet}${suffix}`;
+    ta.value = before + ins + after;
+    const pos = before.length + ins.length;
+    ta.selectionStart = pos;
+    ta.selectionEnd = pos;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  async function handleImageFilesIntoTextarea(ta, files, domain) {
+    const imgs = Array.from(files || []).filter(
+      (f) => f && (String(f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif|svg)$/i.test(f.name || ""))
+    );
+    if (!imgs.length || !domain) return false;
+    const countsEl = document.getElementById("note-focus-counts");
+    const prevTxt = countsEl ? countsEl.textContent : "";
+    if (countsEl) countsEl.textContent = `Uploading ${imgs.length} image(s)...`;
+    try {
+      for (const file of imgs) {
+        const res = await uploadNoteImageFile(file, domain);
+        if (res && res.markdown) {
+          insertTextAtCursor(ta, res.markdown);
+        }
+      }
+      if (countsEl) updateNoteFocusCounts();
+    } catch (err) {
+      const msg = err && err.message ? err.message : "Image upload failed";
+      if (countsEl) {
+        countsEl.textContent = `Error: ${msg}`;
+        setTimeout(() => { if (countsEl.textContent.startsWith("Error:")) countsEl.textContent = prevTxt; }, 4000);
+      } else {
+        alert(msg);
+      }
+    }
+    return true;
+  }
+
+  // Global paste/drop support for inline .bookmark-note textareas & modal textareas
+  function resolveDomainForTextarea(ta) {
+    if (ta.id === "note-focus-ta" || ta.classList.contains("lp-ta")) {
+      return (focusModalCtx && focusModalCtx.domain) || "";
+    }
+    return ta.dataset?.domain || document.getElementById("domain-select")?.value || "";
+  }
+
+  document.addEventListener("paste", (e) => {
+    const ta = e.target;
+    if (!ta || ta.tagName !== "TEXTAREA") return;
+    if (ta.id !== "note-focus-ta" && !ta.classList.contains("lp-ta") && !ta.classList.contains("bookmark-note")) return;
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgFiles = items
+      .filter((it) => it.kind === "file" && String(it.type || "").startsWith("image/"))
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (!imgFiles.length) return;
+    const dom = resolveDomainForTextarea(ta);
+    if (!dom) return;
+    e.preventDefault();
+    handleImageFilesIntoTextarea(ta, imgFiles, dom);
+  });
+
+  document.addEventListener("dragover", (e) => {
+    const ta = e.target;
+    if (!ta || ta.tagName !== "TEXTAREA") return;
+    if (ta.id !== "note-focus-ta" && !ta.classList.contains("lp-ta") && !ta.classList.contains("bookmark-note")) return;
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+    }
+  });
+
+  document.addEventListener("drop", (e) => {
+    const ta = e.target;
+    if (!ta || ta.tagName !== "TEXTAREA") return;
+    if (ta.id !== "note-focus-ta" && !ta.classList.contains("lp-ta") && !ta.classList.contains("bookmark-note")) return;
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (!files.length) return;
+    const dom = resolveDomainForTextarea(ta);
+    if (!dom) return;
+    e.preventDefault();
+    handleImageFilesIntoTextarea(ta, files, dom);
+  });
 
   /**
    * Losslessly split Markdown into blocks [{ text, sep }] such that
@@ -211,6 +388,8 @@
               </div>
             </div>
             <div class="note-focus-controls">
+              <button type="button" class="btn sm" id="btn-note-focus-img" title="Upload image (PNG/JPG/WebP/GIF/SVG)">Image</button>
+              <input type="file" id="note-focus-img-input" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" multiple>
               <span class="note-mode-group" id="note-focus-modes">
                 <button type="button" class="btn sm note-mode-btn" data-focus-mode="live">Live</button>
                 <button type="button" class="btn sm note-mode-btn" data-focus-mode="split">Split</button>
@@ -239,6 +418,27 @@
       document.querySelectorAll("#note-focus-modes .note-mode-btn").forEach((b) => {
         b.addEventListener("click", () => applyNoteFocusMode(b.dataset.focusMode));
       });
+      const imgBtn = document.getElementById("btn-note-focus-img");
+      const imgInput = document.getElementById("note-focus-img-input");
+      if (imgBtn && imgInput) {
+        imgBtn.addEventListener("click", () => imgInput.click());
+        imgInput.addEventListener("change", async () => {
+          const files = imgInput.files;
+          if (!files || !files.length || !focusModalCtx) return;
+          const mode = document.getElementById("note-focus-panes")?.dataset.mode;
+          const activeTa = (mode === "live" && liveActiveIdx >= 0)
+            ? document.querySelector("#note-focus-live .lp-ta")
+            : document.getElementById("note-focus-ta");
+          if (activeTa) {
+            await handleImageFilesIntoTextarea(activeTa, files, focusModalCtx.domain);
+            if (mode === "live" && liveActiveIdx === -1) {
+              liveBlocks = splitMarkdownBlocks(activeTa.value);
+              renderLiveBlocks();
+            }
+          }
+          imgInput.value = "";
+        });
+      }
       document.getElementById("note-focus-ta")?.addEventListener("input", () => {
         updateNoteFocusCounts();
         const mode = document.getElementById("note-focus-panes")?.dataset.mode;
@@ -525,22 +725,47 @@
 
   async function saveNoteFocusModal() {
     const ta = document.getElementById("note-focus-ta");
+    const saveBtn = document.getElementById("btn-note-focus-save");
+    const countsEl = document.getElementById("note-focus-counts");
     if (!focusModalCtx || !ta) return;
     const { domain, qid, onDone, afterSave } = focusModalCtx;
     const nextVal = ta.value;
-    const r = await fetch(`/api/bookmarks/note?domain=${encodeURIComponent(domain)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ domain, qid, note: nextVal }),
-    });
-    if (!r.ok) return;
-    const cb = onDone;
-    const postCb = afterSave;
-    focusModalCtx = null;
-    liveActiveIdx = -1;
-    document.getElementById("note-focus-modal")?.classList.add("hidden");
-    if (typeof cb === "function") cb(nextVal, true);
-    if (typeof postCb === "function") await postCb(nextVal, domain, qid);
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Saving...";
+    }
+    try {
+      const r = await fetch(`/api/bookmarks/note?domain=${encodeURIComponent(domain)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ domain, qid, note: nextVal }),
+      });
+      if (!r.ok) {
+        const errData = await r.json().catch(() => ({}));
+        throw new Error(errData.detail || `Save failed (HTTP ${r.status})`);
+      }
+      const cb = onDone;
+      const postCb = afterSave;
+      focusModalCtx = null;
+      liveActiveIdx = -1;
+      document.getElementById("note-focus-modal")?.classList.add("hidden");
+      if (typeof cb === "function") cb(nextVal, true);
+      if (typeof postCb === "function") await postCb(nextVal, domain, qid);
+    } catch (err) {
+      if (countsEl) {
+        countsEl.textContent = `Error: ${err && err.message ? err.message : "Save failed"}`;
+        countsEl.style.color = "#b91c1c";
+        setTimeout(() => {
+          countsEl.style.color = "";
+          updateNoteFocusCounts();
+        }, 4000);
+      }
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save (Ctrl+Enter)";
+      }
+    }
   }
 
   window.PRNoteFocus = {

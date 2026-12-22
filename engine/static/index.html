@@ -6,14 +6,14 @@
   <title>PaperReckoner</title>
   <link rel="stylesheet" href="/static/katex/katex.min.css">
   <link id="exam-style-link" rel="stylesheet" href="/exam_style.css">
-  <link rel="stylesheet" href="/static/note_focus.css?v=20261218_1">
+  <link rel="stylesheet" href="/static/note_focus.css?v=20261222_1">
   <link rel="stylesheet" href="/static/app.css?v=20261221_5">
   <script src="/static/katex/katex.min.js"></script>
   <script src="/static/katex/auto-render.min.js"></script>
   <script src="/static/vendor/marked.min.js"></script>
   <script src="/static/vendor/purify.min.js"></script>
   <script src="/static/vendor/echarts.min.js"></script>
-  <script src="/static/note_focus.js?v=20261221_5"></script>
+  <script src="/static/note_focus.js?v=20261222_2"></script>
 </head>
 <body>
   <header class="topbar no-print">
@@ -379,6 +379,8 @@
           </div>
         </div>
         <div class="note-focus-controls">
+          <button type="button" class="btn sm" id="btn-note-focus-img" title="Upload image (PNG/JPG/WebP/GIF/SVG)">Image</button>
+          <input type="file" id="note-focus-img-input" class="hidden" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" multiple>
           <span class="note-mode-group" id="note-focus-modes">
             <button type="button" class="btn sm note-mode-btn" data-focus-mode="edit">Edit</button>
             <button type="button" class="btn sm note-mode-btn" data-focus-mode="split">Split</button>
@@ -435,6 +437,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261222_1"></script>
+  <script src="/static/app.js?v=20261222_2"></script>
 </body>
 </html>
