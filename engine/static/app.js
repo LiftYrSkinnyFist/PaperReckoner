@@ -650,15 +650,6 @@
       });
       wrap.classList.remove("hidden");
     }
-    function getSelectedDynamicFacets() {
-      const out = {};
-      document.querySelectorAll(".dynamic-facet-select").forEach((sel) => {
-        const k = sel.dataset.facetKey;
-        const v = sel.value;
-        if (k && v) out[k] = v;
-      });
-      return Object.keys(out).length ? out : null;
-    }
     function syncDomainPresets() {
       const wrap = document.getElementById("domain-presets-wrap");
       const meta = state.domainMeta[state.domain] || {};
@@ -1280,52 +1271,66 @@
   document.getElementById("q-mode")?.addEventListener("change", syncModeControls);
   document.getElementById("paper-search")?.addEventListener("input", renderPaperList);
 
+  function getSelectedDynamicFacets() {
+    const out = {};
+    document.querySelectorAll(".dynamic-facet-select").forEach((sel) => {
+      const k = sel.dataset.facetKey;
+      const v = sel.value;
+      if (k && v) out[k] = v;
+    });
+    return Object.keys(out).length ? out : null;
+  }
+
   // === Query ===
   async function runQuery(replaceCart = false) {
     const status = document.getElementById("query-status");
     status.textContent = "Querying...";
-    const modeVal = document.getElementById("q-mode").value;
-    const payload = {
-      domain: state.domain,
-      mode: modeVal,
-      paper_id: modeVal === "paper" ? (selectedPaperId || null) : null,
-      seed: document.getElementById("q-seed").value.trim() || null,
-      syllabus: document.getElementById("q-syllabus").value || null,
-      primary_only: document.getElementById("q-primary-only").checked,
-      bookmarked_only: document.getElementById("q-bookmarked-only").checked,
-      attempt_filter: document.getElementById("q-attempt-filter")?.value || "unseen_first",
-      overlays: getSelectedOverlayIds(),
-      sort: document.getElementById("q-random")?.checked ? "random" : "default",
-      count: Number(document.getElementById("q-count").value) || 10,
-      format: document.getElementById("q-format").value || null,
-      year: document.getElementById("q-year").value.trim() || null,
-      series: (() => {
-        const listEl = document.getElementById("q-sources-list");
-        if (!listEl) return null;
-        const boxes = Array.from(listEl.querySelectorAll('input[type="checkbox"]'));
-        if (!boxes.length) return null;
-        const checked = boxes.filter((b) => b.checked).map((b) => b.value);
-        if (checked.length === boxes.length) return null;
-        return checked.length ? checked : ["__none__"];
-      })(),
-      paper: document.getElementById("q-paper")?.value || null,
-      q_num: document.getElementById("q-num")?.value ? Number(document.getElementById("q-num").value) : null,
-      facets: getSelectedDynamicFacets(),
-    };
+    try {
+      const modeVal = document.getElementById("q-mode").value;
+      const payload = {
+        domain: state.domain,
+        mode: modeVal,
+        paper_id: modeVal === "paper" ? (selectedPaperId || null) : null,
+        seed: document.getElementById("q-seed").value.trim() || null,
+        syllabus: document.getElementById("q-syllabus").value || null,
+        primary_only: document.getElementById("q-primary-only").checked,
+        bookmarked_only: document.getElementById("q-bookmarked-only").checked,
+        attempt_filter: document.getElementById("q-attempt-filter")?.value || "unseen_first",
+        overlays: getSelectedOverlayIds(),
+        sort: document.getElementById("q-random")?.checked ? "random" : "default",
+        count: Number(document.getElementById("q-count").value) || 10,
+        format: document.getElementById("q-format").value || null,
+        year: document.getElementById("q-year").value.trim() || null,
+        series: (() => {
+          const listEl = document.getElementById("q-sources-list");
+          if (!listEl) return null;
+          const boxes = Array.from(listEl.querySelectorAll('input[type="checkbox"]'));
+          if (!boxes.length) return null;
+          const checked = boxes.filter((b) => b.checked).map((b) => b.value);
+          if (checked.length === boxes.length) return null;
+          return checked.length ? checked : ["__none__"];
+        })(),
+        paper: document.getElementById("q-paper")?.value || null,
+        q_num: document.getElementById("q-num")?.value ? Number(document.getElementById("q-num").value) : null,
+        facets: getSelectedDynamicFacets(),
+      };
 
-    const res = await fetch(apiUrl("/api/query"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      status.textContent = `Error: ${data.detail || res.status}`;
-      return;
+      const res = await fetch(apiUrl("/api/query"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        status.textContent = `Error: ${data.detail || res.status}`;
+        return;
+      }
+      if (replaceCart || modeVal === "paper") state.cart = [];
+      const added = addQuestionsToCart(data.results || []);
+      status.textContent = `Returned ${(data.results || []).length}, added ${added} to cart.`;
+    } catch (err) {
+      status.textContent = `Error: ${err && err.message ? err.message : String(err)}`;
     }
-    if (replaceCart || modeVal === "paper") state.cart = [];
-    const added = addQuestionsToCart(data.results || []);
-    status.textContent = `Returned ${(data.results || []).length}, added ${added} to cart.`;
   }
 
   document.getElementById("btn-query").addEventListener("click", () => runQuery(false));
