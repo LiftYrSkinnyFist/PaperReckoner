@@ -117,7 +117,7 @@ def _extract_segs_text(
     qp_dir: Path,
     decode_shifted: bool = True,
 ) -> str:
-    import fitz
+    import pymupdf as fitz
     segs_txt = []
     for seg in segs:
         seg_file = seg.get("file")
@@ -144,7 +144,7 @@ def _extract_segs_text(
 
 def rebuild_index(domain: str = DEFAULT_DOMAIN) -> dict:
     """Build _cache/index.json and _cache/locate.sqlite (FTS5 from native PDF + dHash) from bank/ and assets/."""
-    import fitz
+    import pymupdf as fitz
 
     paths = get_domain_paths(domain)
     paths["cache"].mkdir(parents=True, exist_ok=True)
@@ -325,10 +325,14 @@ def init_user_state(domain: str = DEFAULT_DOMAIN) -> sqlite3.Connection:
             qid TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
+            is_saved INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY (domain, qid)
         )
         """
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(bookmarks)").fetchall()}
+    if "is_saved" not in cols:
+        conn.execute("ALTER TABLE bookmarks ADD COLUMN is_saved INTEGER NOT NULL DEFAULT 1")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS practice_runs (
@@ -389,89 +393,161 @@ def backfill_practice_runs(domain: str = DEFAULT_DOMAIN) -> int:
     return inserted
 
 
-def get_bookmarks(domain: str = DEFAULT_DOMAIN) -> list[dict]:
-    """Return all bookmarks for a domain ordered by created_at DESC."""
+def _count_tag_links(domain: str, qid: str) -> int:
+    tconn = init_saved_tags_db()
+    try:
+        return int(
+            tconn.execute(
+                "SELECT COUNT(*) FROM saved_question_tags WHERE domain = ? AND qid = ?",
+                (domain, qid),
+            ).fetchone()[0]
+        )
+    finally:
+        tconn.close()
+
+
+def get_bookmarks(domain: str = DEFAULT_DOMAIN, *, include_unsaved: bool = False) -> list[dict]:
+    """Return bookmarks for a domain ordered by created_at DESC."""
+    conn = init_user_state(domain)
+    try:
+        if include_unsaved:
+            rows = conn.execute(
+                "SELECT qid, note, created_at, is_saved FROM bookmarks WHERE domain = ? ORDER BY created_at DESC, qid ASC",
+                (domain,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT qid, note, created_at, is_saved FROM bookmarks WHERE domain = ? AND is_saved = 1 ORDER BY created_at DESC, qid ASC",
+                (domain,),
+            ).fetchall()
+    finally:
+        conn.close()
+    return [
+        {"qid": r[0], "note": r[1], "created_at": r[2], "is_saved": bool(r[3])}
+        for r in rows
+    ]
+
+
+def get_saved_id_set(domain: str = DEFAULT_DOMAIN) -> set[str]:
+    """Return set of QIDs with is_saved = 1 for a domain."""
     conn = init_user_state(domain)
     try:
         rows = conn.execute(
-            "SELECT qid, note, created_at FROM bookmarks WHERE domain = ? ORDER BY created_at DESC, qid ASC",
+            "SELECT qid FROM bookmarks WHERE domain = ? AND is_saved = 1",
             (domain,),
         ).fetchall()
     finally:
         conn.close()
-    return [{"qid": r[0], "note": r[1], "created_at": r[2]} for r in rows]
+    return {r[0] for r in rows}
 
 
-def get_bookmark_map(domain: str = DEFAULT_DOMAIN) -> dict[str, str]:
-    """Return {qid: note} for all bookmarked questions in a domain."""
+def get_bookmark_map(domain: str = DEFAULT_DOMAIN, *, saved_only: bool = False) -> dict[str, str]:
+    """Return {qid: note} for a domain (all rows by default so notes persist when unsaved)."""
     conn = init_user_state(domain)
     try:
-        rows = conn.execute(
-            "SELECT qid, note FROM bookmarks WHERE domain = ?",
-            (domain,),
-        ).fetchall()
+        if saved_only:
+            rows = conn.execute(
+                "SELECT qid, note FROM bookmarks WHERE domain = ? AND is_saved = 1",
+                (domain,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT qid, note FROM bookmarks WHERE domain = ?",
+                (domain,),
+            ).fetchall()
     finally:
         conn.close()
     return {r[0]: r[1] for r in rows}
 
 
 def toggle_bookmark(qid: str, domain: str = DEFAULT_DOMAIN) -> dict:
-    """Toggle bookmark row for (domain, qid) in user_state.sqlite."""
+    """Toggle is_saved for (domain, qid); never delete non-empty note or tagged rows."""
     conn = init_user_state(domain)
     try:
-        exists = conn.execute(
-            "SELECT 1 FROM bookmarks WHERE domain = ? AND qid = ?",
+        row = conn.execute(
+            "SELECT is_saved, note FROM bookmarks WHERE domain = ? AND qid = ?",
             (domain, qid),
         ).fetchone()
-        if exists:
-            conn.execute(
-                "DELETE FROM bookmarks WHERE domain = ? AND qid = ?",
-                (domain, qid),
-            )
-            bookmarked = False
-            tconn = init_saved_tags_db()
-            try:
-                tconn.execute(
-                    "DELETE FROM saved_question_tags WHERE domain = ? AND qid = ?",
+        if row is not None and int(row[0]) == 1:
+            note_txt = str(row[1] or "")
+            has_note = bool(note_txt.strip())
+            has_tags = _count_tag_links(domain, qid) > 0
+            if has_note or has_tags:
+                conn.execute(
+                    "UPDATE bookmarks SET is_saved = 0 WHERE domain = ? AND qid = ?",
                     (domain, qid),
                 )
-                tconn.commit()
-            finally:
-                tconn.close()
+            else:
+                conn.execute(
+                    "DELETE FROM bookmarks WHERE domain = ? AND qid = ?",
+                    (domain, qid),
+                )
+            is_saved = False
+        elif row is not None:
+            conn.execute(
+                "UPDATE bookmarks SET is_saved = 1 WHERE domain = ? AND qid = ?",
+                (domain, qid),
+            )
+            is_saved = True
         else:
             now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
             conn.execute(
-                "INSERT INTO bookmarks (domain, qid, note, created_at) VALUES (?, ?, '', ?)",
+                "INSERT INTO bookmarks (domain, qid, note, created_at, is_saved) VALUES (?, ?, '', ?, 1)",
                 (domain, qid, now_iso),
             )
-            bookmarked = True
+            is_saved = True
         conn.commit()
         count = conn.execute(
-            "SELECT COUNT(*) FROM bookmarks WHERE domain = ?",
+            "SELECT COUNT(*) FROM bookmarks WHERE domain = ? AND is_saved = 1",
             (domain,),
         ).fetchone()[0]
     finally:
         conn.close()
-    return {"domain": domain, "qid": qid, "bookmarked": bookmarked, "count": int(count)}
+    return {"domain": domain, "qid": qid, "bookmarked": is_saved, "is_saved": is_saved, "count": int(count)}
 
 
 def set_bookmark_note(qid: str, note: str, domain: str = DEFAULT_DOMAIN) -> dict:
-    """Upsert bookmark with note text for (domain, qid) in user_state.sqlite."""
+    """Save note text without forcing is_saved = 1; clean up empty unsaved untagged rows."""
     conn = init_user_state(domain)
     try:
-        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
-        conn.execute(
-            """
-            INSERT INTO bookmarks (domain, qid, note, created_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(domain, qid) DO UPDATE SET note = excluded.note
-            """,
-            (domain, qid, note, now_iso),
-        )
+        row = conn.execute(
+            "SELECT is_saved FROM bookmarks WHERE domain = ? AND qid = ?",
+            (domain, qid),
+        ).fetchone()
+        note_clean = str(note or "")
+        is_empty = not note_clean.strip()
+        if row is None:
+            if is_empty and _count_tag_links(domain, qid) == 0:
+                is_saved = False
+            else:
+                now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+                conn.execute(
+                    "INSERT INTO bookmarks (domain, qid, note, created_at, is_saved) VALUES (?, ?, ?, ?, 0)",
+                    (domain, qid, note_clean, now_iso),
+                )
+                is_saved = False
+        else:
+            cur_saved = int(row[0])
+            if is_empty and cur_saved == 0 and _count_tag_links(domain, qid) == 0:
+                conn.execute(
+                    "DELETE FROM bookmarks WHERE domain = ? AND qid = ?",
+                    (domain, qid),
+                )
+                is_saved = False
+            else:
+                conn.execute(
+                    "UPDATE bookmarks SET note = ? WHERE domain = ? AND qid = ?",
+                    (note_clean, domain, qid),
+                )
+                is_saved = bool(cur_saved)
         conn.commit()
+        count = conn.execute(
+            "SELECT COUNT(*) FROM bookmarks WHERE domain = ? AND is_saved = 1",
+            (domain,),
+        ).fetchone()[0]
     finally:
         conn.close()
-    return {"domain": domain, "qid": qid, "bookmarked": True, "note": note}
+    return {"domain": domain, "qid": qid, "bookmarked": is_saved, "is_saved": is_saved, "note": note_clean, "count": int(count)}
 
 
 def init_saved_tags_db() -> sqlite3.Connection:

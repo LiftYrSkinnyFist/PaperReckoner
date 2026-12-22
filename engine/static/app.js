@@ -2470,11 +2470,11 @@
 
   async function refreshSavedBankCount() {
     try {
-      const res = await fetch("/api/bookmarks?domain=all");
+      const res = await fetch(`/api/bookmarks?domain=all&scope=${encodeURIComponent(savedScope)}`);
       if (!res.ok) return;
       const d = await res.json();
       savedAllItems = d.items || [];
-      const cnt = String(d.count || savedAllItems.length || 0);
+      const cnt = String(d.saved_count ?? d.count ?? 0);
       const el1 = document.getElementById("saved-bank-count");
       if (el1) el1.textContent = cnt;
       if (state.activeTab === "saved") {
@@ -2483,17 +2483,18 @@
     } catch (_) {}
   }
 
+  let savedScope = "saved";
   async function loadSavedBank() {
     try {
       const [bmRes, tagRes] = await Promise.all([
-        fetch("/api/bookmarks?domain=all"),
+        fetch(`/api/bookmarks?domain=all&scope=${encodeURIComponent(savedScope)}`),
         fetch("/api/saved/tags"),
       ]);
       if (bmRes.ok) {
         const d = await bmRes.json();
         savedAllItems = d.items || [];
         const el1 = document.getElementById("saved-bank-count");
-        if (el1) el1.textContent = String(d.count || savedAllItems.length || 0);
+        if (el1) el1.textContent = String(d.saved_count ?? d.count ?? 0);
       }
       if (tagRes.ok) {
         const td = await tagRes.json();
@@ -3407,7 +3408,7 @@
       `<div class="detail-related-list">${relRowsHtml}</div></div>`;
 
     const noteSlot = document.getElementById("detail-note-slot");
-    if (noteSlot && (st.bookmarked || st.note)) {
+    if (noteSlot) {
       noteSlot.appendChild(
         createSavedNoteWidget(d.domain, d.qid, st.note || "", () => {
           refreshSavedBankCount();
@@ -3443,6 +3444,16 @@
       document.getElementById("offline-sync-modal")?.classList.add("hidden");
       document.getElementById("question-detail-modal")?.classList.add("hidden");
     }
+  });
+
+  document.querySelectorAll("#saved-scope-bar [data-saved-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      savedScope = btn.dataset.savedScope || "saved";
+      document.querySelectorAll("#saved-scope-bar [data-saved-scope]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.savedScope === savedScope);
+      });
+      loadSavedBank();
+    });
   });
 
   initDomains();

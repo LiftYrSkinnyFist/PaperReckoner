@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import tempfile
 
-import fitz  # PyMuPDF
+import pymupdf as fitz  # PyMuPDF
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -206,6 +206,48 @@ def _load_q_meta_and_er(md_path: Path) -> tuple[dict, str]:
     return meta, er_txt
 
 
+def _rewrite_note_images_for_pdf(note_text: str, domain: str) -> str:
+    """Rewrite /api/notes/assets/<dom>/<file> and ![[file|width]] to jailed file:/// URIs for offline PDF export."""
+    note_assets_root = ROOT / "user_data" / "note_assets"
+
+    def _resolve_local_uri(dom: str, fname: str) -> str | None:
+        if not re.match(r"^[a-z0-9][a-z0-9_-]{1,63}$", dom or ""):
+            return None
+        if not fname or "/" in fname or "\\" in fname or ".." in fname:
+            return None
+        base = (note_assets_root / dom).resolve()
+        cand = (base / fname).resolve()
+        if not cand.is_relative_to(base) or not cand.is_file():
+            return None
+        return cand.as_uri()
+
+    # 1. Obsidian wiki-embed: ![[filename.ext]] or ![[filename.ext|360]]
+    def _repl_wiki(m: re.Match) -> str:
+        fname = m.group(1).strip()
+        width_s = (m.group(2) or "").strip()
+        uri = _resolve_local_uri(domain, fname)
+        if not uri:
+            return f"*[Missing image: {fname}]*"
+        if width_s and width_s.isdigit():
+            return f'<img src="{uri}" alt="{fname}" style="width:{width_s}px;max-width:100%;height:auto;">'
+        return f"![{fname}]({uri})"
+
+    out = re.sub(r"!\[\[([^\]|]+?)(?:\|(\d+))?\]\]", _repl_wiki, note_text)
+
+    # 2. Standard Markdown: ![alt](/api/notes/assets/<dom>/<file>)
+    def _repl_md(m: re.Match) -> str:
+        alt = m.group(1)
+        dom = m.group(2)
+        fname = m.group(3)
+        uri = _resolve_local_uri(dom, fname)
+        if not uri:
+            return f"*[Missing image: {fname}]*"
+        return f"![{alt}]({uri})"
+
+    out = re.sub(r"!\[([^\]]*)\]\(/api/notes/assets/([^/\s)]+)/([^/\s)]+)\)", _repl_md, out)
+    return out
+
+
 def _build_notes_appendix_html(note_entries: list[dict]) -> str:
     """Build 100% offline self-contained HTML for Personal Notes appendix."""
     static_dir = ROOT / "engine" / "static"
@@ -215,8 +257,16 @@ def _build_notes_appendix_html(note_entries: list[dict]) -> str:
     marked_js = (static_dir / "vendor" / "marked.min.js").resolve().as_uri()
     purify_js = (static_dir / "vendor" / "purify.min.js").resolve().as_uri()
 
+    prepared_entries = [
+        {
+            **it,
+            "note": _rewrite_note_images_for_pdf(str(it.get("note") or ""), str(it.get("domain") or "")),
+        }
+        for it in note_entries
+    ]
+
     data_json = (
-        json.dumps(note_entries, ensure_ascii=False)
+        json.dumps(prepared_entries, ensure_ascii=False)
         .replace("</", "<\\/")
         .replace("\u2028", "\\u2028")
         .replace("\u2029", "\\u2029")
@@ -350,6 +400,14 @@ def _build_notes_appendix_html(note_entries: list[dict]) -> str:
       background: #f4f4f4;
       font-weight: 700;
     }}
+    .md-note img {{
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin: 4pt 0;
+      border: 0.6pt solid #ddd;
+      background: #fff;
+    }}
     .katex-display {{
       margin: 4pt 0 !important;
       overflow-x: visible;
@@ -406,7 +464,10 @@ def _build_notes_appendix_html(note_entries: list[dict]) -> str:
           const orig = mathStore[Number(idxStr)] || "";
           return orig.replace(/</g, "&lt;").replace(/>/g, "&gt;");
         }});
-        const cleanHtml = DOMPurify.sanitize(parsed, {{ USE_PROFILES: {{ html: true }} }});
+        const cleanHtml = DOMPurify.sanitize(parsed, {{
+          USE_PROFILES: {{ html: true }},
+          ALLOWED_URI_REGEXP: /^(?:file:\\/\\/\\/|data:image\\/)/i,
+        }});
         const tmp = document.createElement("div");
         tmp.innerHTML = cleanHtml;
         if (typeof renderMathInElement === "function") {{
@@ -611,6 +672,14 @@ def _build_markdown_paper_html(
     .key-table {{ border-collapse: collapse; width: 100%; font-size: 9pt; }}
     .key-table th, .key-table td {{ border: 0.6pt solid #ccc; padding: 4pt 7pt; text-align: left; }}
     .key-table th {{ background: #f4f4f4; font-weight: 700; }}
+    .md-note img {{
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin: 4pt 0;
+      border: 0.6pt solid #ddd;
+      background: #fff;
+    }}
     .katex-display {{ margin: 5pt 0 !important; overflow-x: visible; }}
   </style>
   <script src="{katex_js}"></script>
@@ -910,7 +979,11 @@ def export_vector_pdf(
             if not md_path.is_file():
                 continue
             meta, er_txt = _load_q_meta_and_er(md_path)
-            is_struct = (meta.get("format") == "structured") or bool(meta.get("crops"))
+            is_struct = (
+                str(meta.get("format_type") or "").strip().lower() == "structured"
+                or meta.get("format") == "structured"
+                or bool(meta.get("crops") or meta.get("q_crops") or meta.get("part_crops") or meta.get("ms_crops"))
+            )
             ans = str(meta.get("answer") or "?")
             er_crop = meta.get("er_crop") or []
             if not er_crop and isinstance(meta.get("er_crops"), list):
@@ -953,15 +1026,55 @@ def export_vector_pdf(
                     for s in meta["crops"]
                     if isinstance(s, (list, tuple)) and len(s) >= 5
                 ]
+            elif not crop and isinstance(meta.get("q_crops"), list):
+                crop = [
+                    {"page": int(s[0]), "rect": [float(s[1]), float(s[2]), float(s[3]), float(s[4])]}
+                    for s in meta["q_crops"]
+                    if isinstance(s, (list, tuple)) and len(s) >= 5
+                ]
+            elif not crop and isinstance(meta.get("part_crops"), list):
+                crop = [
+                    {"page": int(s[0]), "rect": [float(s[1]), float(s[2]), float(s[3]), float(s[4])]}
+                    for s in meta["part_crops"]
+                    if isinstance(s, (list, tuple)) and len(s) >= 5
+                ]
             if is_struct and crop and isinstance(stem_hide_raw, (list, tuple)) and len(stem_hide_raw) >= 5 and (show_stem or not stem_segs_raw):
                 hp = int(stem_hide_raw[0])
                 if int(crop[0]["page"]) == hp:
                     crop[0]["hide_rect"] = [float(v) for v in stem_hide_raw[1:5]]
+
+            # PNG fallback when no vector crop anchors exist for this question
+            fallback_png = None
             if not crop:
-                continue
+                for cand_rel in (f"q_crops/{qid}.png", f"{qid}.png"):
+                    cand_p = dom_dir / "assets" / cand_rel
+                    if cand_p.is_file():
+                        fallback_png = cand_p
+                        break
+                if fallback_png is None:
+                    continue
 
             paper_id = qid.rsplit("_q", 1)[0]
             raw_dir = dom_dir / "raw"
+
+            if fallback_png is not None:
+                pix = fitz.Pixmap(str(fallback_png))
+                iw, ih = float(pix.width), float(pix.height)
+                max_page_h = A4_H - MARGIN_T - MARGIN_B - 18.0
+                scale = min(1.0, Q_W / max(1.0, iw))
+                if ih * scale > max_page_h:
+                    scale = min(scale, max_page_h / max(1.0, ih))
+                sw, sh = iw * scale, ih * scale
+                if y + sh + 18.0 > A4_H - MARGIN_B and y > MARGIN_T + 20.0:
+                    page = out_doc.new_page(width=A4_W, height=A4_H)
+                    _register_page_fonts(page)
+                    y = MARGIN_T
+                page.insert_text(fitz.Point(GUTTER_X, y + 10.5), f"{seq_idx}", fontsize=10.5, fontname=f_bold, color=(0.05, 0.05, 0.05))
+                page.insert_image(fitz.Rect(Q_X0, y, Q_X0 + sw, y + sh), filename=str(fallback_png))
+                y += sh + 4.0
+                page.insert_text(fitz.Point(Q_X0, y + 6.0), qid, fontsize=7.5, fontname=f_reg, color=(0.55, 0.55, 0.55))
+                y += 18.0
+                continue
 
             def _get_src_doc(seg_file: str | None) -> fitz.Document | None:
                 key = (item_dom, seg_file or paper_id)
@@ -996,6 +1109,23 @@ def export_vector_pdf(
                 seg_dims.append((sdoc, int(seg["page"]), r, sw, sh, _normalize_hide_rects(seg), seg_lbl))
                 total_h += sh + (10.0 if seg_lbl else 0.0)
             if not seg_dims:
+                cand_png = dom_dir / "assets" / "q_crops" / f"{qid}.png"
+                if cand_png.is_file():
+                    pix = fitz.Pixmap(str(cand_png))
+                    iw, ih = float(pix.width), float(pix.height)
+                    scale = min(1.0, Q_W / max(1.0, iw))
+                    if ih * scale > (max_page_h - 18.0):
+                        scale = min(scale, (max_page_h - 18.0) / max(1.0, ih))
+                    sw, sh = iw * scale, ih * scale
+                    if y + sh + 18.0 > A4_H - MARGIN_B and y > MARGIN_T + 20.0:
+                        page = out_doc.new_page(width=A4_W, height=A4_H)
+                        _register_page_fonts(page)
+                        y = MARGIN_T
+                    page.insert_text(fitz.Point(GUTTER_X, y + 10.5), f"{seq_idx}", fontsize=10.5, fontname=f_bold, color=(0.05, 0.05, 0.05))
+                    page.insert_image(fitz.Rect(Q_X0, y, Q_X0 + sw, y + sh), filename=str(cand_png))
+                    y += sh + 4.0
+                    page.insert_text(fitz.Point(Q_X0, y + 6.0), qid, fontsize=7.5, fontname=f_reg, color=(0.55, 0.55, 0.55))
+                    y += 18.0
                 continue
             if len(seg_dims) > 1:
                 total_h += 4.0 * (len(seg_dims) - 1)

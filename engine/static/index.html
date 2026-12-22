@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/katex/katex.min.css">
   <link id="exam-style-link" rel="stylesheet" href="/exam_style.css">
   <link rel="stylesheet" href="/static/note_focus.css?v=20261222_1">
-  <link rel="stylesheet" href="/static/app.css?v=20261221_5">
+  <link rel="stylesheet" href="/static/app.css?v=20261222_1">
   <script src="/static/katex/katex.min.js"></script>
   <script src="/static/katex/auto-render.min.js"></script>
   <script src="/static/vendor/marked.min.js"></script>
@@ -334,6 +334,12 @@
           <div class="saved-toolbar">
             <div class="saved-toolbar-row">
               <button id="btn-saved-sidebar-toggle" class="btn sm saved-mobile-toggle" type="button">Filters</button>
+              <span class="note-mode-group saved-scope-bar" id="saved-scope-bar" role="group" aria-label="Filter scope">
+                <button type="button" class="btn sm note-mode-btn active" data-saved-scope="saved">Saved</button>
+                <button type="button" class="btn sm note-mode-btn" data-saved-scope="notes">With Notes</button>
+                <button type="button" class="btn sm note-mode-btn" data-saved-scope="tagged">Tagged</button>
+                <button type="button" class="btn sm note-mode-btn" data-saved-scope="all">All</button>
+              </span>
               <input id="saved-search-input" class="saved-search-input" type="text" placeholder="Search QID, syllabus code, or note...">
               <select id="saved-sort-select" class="saved-sort-select" aria-label="Sort saved questions">
                 <option value="newest">Newest Saved</option>
@@ -437,6 +443,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261222_2"></script>
+  <script src="/static/app.js?v=20261222_3"></script>
 </body>
 </html>

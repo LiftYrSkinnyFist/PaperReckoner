@@ -18,7 +18,7 @@ from pathlib import Path
 import markdown as md_lib
 import uvicorn
 import yaml
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -670,6 +670,129 @@ def serve_exam_css(domain: str | None = None):
     return Response(content="", media_type="text/css")
 
 
+NOTE_ASSETS_ROOT = PROJECT_ROOT / "user_data" / "note_assets"
+NOTE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+NOTE_IMAGE_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _sanitize_svg_bytes(raw: bytes) -> bytes:
+    """Validate XML root <svg> and strip script/foreignObject/on*/javascript: constructs."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise ValueError(f"Invalid SVG XML: {exc}") from exc
+
+    def _local_tag(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+    if _local_tag(root.tag) != "svg":
+        raise ValueError("SVG root element must be <svg>.")
+
+    blocked_tags = {"script", "foreignobject"}
+
+    def _clean(elem: ET.Element) -> None:
+        # Remove disallowed child elements
+        for child in list(elem):
+            if _local_tag(child.tag) in blocked_tags:
+                elem.remove(child)
+            else:
+                _clean(child)
+        # Strip event handlers and javascript: URIs
+        for attr in list(elem.attrib.keys()):
+            attr_local = _local_tag(attr)
+            val = elem.attrib.get(attr) or ""
+            if attr_local.startswith("on"):
+                del elem.attrib[attr]
+            elif "javascript:" in val.lower().replace(" ", "").replace("\t", "").replace("\n", ""):
+                del elem.attrib[attr]
+
+    _clean(root)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+@app.post("/api/notes/assets/upload")
+async def api_upload_note_asset(domain: str = Form(...), file: UploadFile = File(...)):
+    import hashlib
+    import io
+    import domain_inspector as di
+    from PIL import Image
+
+    dom = domain.strip()
+    if not di.is_valid_domain_slug(dom):
+        raise HTTPException(status_code=400, detail="Invalid domain slug.")
+
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty file.")
+    if len(raw) > NOTE_IMAGE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Image exceeds 10 MB limit.")
+
+    orig_name = file.filename or "image.png"
+    ext = Path(orig_name).suffix.lower()
+    if ext not in NOTE_IMAGE_EXTS:
+        # Infer from content-type if missing
+        ct = (file.content_type or "").lower()
+        ct_map = {
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/webp": ".webp",
+            "image/gif": ".gif",
+            "image/svg+xml": ".svg",
+        }
+        ext = ct_map.get(ct, "")
+    if ext not in NOTE_IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported image format: {ext or file.content_type}")
+
+    if ext == ".svg":
+        try:
+            payload = _sanitize_svg_bytes(raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        try:
+            with Image.open(io.BytesIO(raw)) as img:
+                img.verify()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Corrupt or invalid raster image.") from exc
+        payload = raw
+
+    sha16 = hashlib.sha256(payload).hexdigest()[:16]
+    fname = f"{sha16}{ext}"
+    target_dir = NOTE_ASSETS_ROOT / dom
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target_path = di.safe_resolve_domain_path(target_dir, fname)
+    if not target_path.is_file():
+        target_path.write_bytes(payload)
+
+    url = f"/api/notes/assets/{dom}/{fname}"
+    return {"filename": fname, "url": url, "markdown": f"![{fname}]({url})"}
+
+
+@app.get("/api/notes/assets/{domain}/{filename}")
+def serve_note_asset(domain: str, filename: str):
+    import domain_inspector as di
+    import mimetypes
+
+    if not di.is_valid_domain_slug(domain):
+        raise HTTPException(status_code=400, detail="Invalid domain slug.")
+    target_dir = NOTE_ASSETS_ROOT / domain
+    try:
+        f = di.safe_resolve_domain_path(target_dir, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid filename.") from exc
+    if not f.is_file():
+        raise HTTPException(status_code=404, detail="Note asset not found.")
+    ext = f.suffix.lower()
+    headers = {"Cache-Control": "public, max-age=31536000, immutable"}
+    if ext == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+        return FileResponse(f, media_type="image/svg+xml", headers=headers)
+    media_type = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+    return FileResponse(f, media_type=media_type, headers=headers)
+
+
 @app.get("/assets/{domain}/{filename:path}")
 def serve_domain_asset(domain: str, filename: str):
     import domain_inspector as di
@@ -1313,17 +1436,40 @@ def _enrich_query_results(
 
 
 @app.get("/api/bookmarks")
-def api_get_bookmarks(domain: str | None = None):
+def api_get_bookmarks(domain: str | None = None, scope: str = "saved"):
     raw_dom = (domain or "").strip()
+    scope_norm = (scope or "saved").strip().lower()
+    if scope_norm not in ("saved", "notes", "tagged", "all"):
+        scope_norm = "saved"
     target_domains = list_available_domains() if (not raw_dom or raw_dom.lower() == "all") else [resolve_domain(raw_dom)[0]]
+    target_dom_set = set(target_domains)
     q_tags_map = me.get_question_tags_map()
     all_items: list[dict] = []
+    saved_total = 0
     for dom in target_domains:
         dom_name = _get_domain_name(dom)
         index = me.load_index(dom)
         by_id = {q["id"]: q for q in index.get("questions", [])}
-        for bm in me.get_bookmarks(dom):
+        bm_rows = me.get_bookmarks(dom, include_unsaved=True)
+        seen_qids: set[str] = set()
+        for bm in bm_rows:
             qid = bm["qid"]
+            seen_qids.add(qid)
+            is_saved = bool(bm.get("is_saved", True))
+            if is_saved:
+                saved_total += 1
+            note_txt = str(bm.get("note") or "")
+            has_note = bool(note_txt.strip())
+            tags = q_tags_map.get((dom, qid), [])
+            has_tags = len(tags) > 0
+            if scope_norm == "saved" and not is_saved:
+                continue
+            if scope_norm == "notes" and not has_note:
+                continue
+            if scope_norm == "tagged" and not has_tags:
+                continue
+            if scope_norm == "all" and not (is_saved or has_note or has_tags):
+                continue
             q_meta = by_id.get(qid, {})
             syl = [str(s) for s in (q_meta.get("syllabus") or [])]
             parent_qid = str(q_meta.get("parent_qid") or qid)
@@ -1331,6 +1477,7 @@ def api_get_bookmarks(domain: str | None = None):
             all_items.append(
                 {
                     **bm,
+                    "is_saved": is_saved,
                     "domain": dom,
                     "domain_name": dom_name,
                     "parent_qid": parent_qid,
@@ -1344,15 +1491,51 @@ def api_get_bookmarks(domain: str | None = None):
                     "has_stem": has_stem,
                     "stem_img_url": f"/assets/{dom}/q_crops/{parent_qid}_stem.png" if has_stem else None,
                     "img_url": f"/assets/{dom}/q_crops/{qid}.png",
-                    "tags": q_tags_map.get((dom, qid), []),
+                    "tags": tags,
                 }
             )
+        # Include tagged-only questions that have no row in bookmarks yet (for tagged/all scopes)
+        if scope_norm in ("tagged", "all"):
+            for (t_dom, t_qid), tags in q_tags_map.items():
+                if t_dom != dom or t_qid in seen_qids or not tags:
+                    continue
+                if t_dom not in target_dom_set:
+                    continue
+                q_meta = by_id.get(t_qid, {})
+                syl = [str(s) for s in (q_meta.get("syllabus") or [])]
+                parent_qid = str(q_meta.get("parent_qid") or t_qid)
+                has_stem = bool(q_meta.get("stem_crops")) and (PROJECT_ROOT / "domains" / dom / "assets" / "q_crops" / f"{parent_qid}_stem.png").is_file()
+                all_items.append(
+                    {
+                        "qid": t_qid,
+                        "note": "",
+                        "created_at": "",
+                        "is_saved": False,
+                        "domain": dom,
+                        "domain_name": dom_name,
+                        "parent_qid": parent_qid,
+                        "part": str(q_meta.get("part") or ""),
+                        "section": q_meta.get("section"),
+                        "marks": q_meta.get("marks"),
+                        "syllabus": syl,
+                        "syllabus_primary": syl[0] if syl else "",
+                        "out_of_spec": bool(q_meta.get("out_of_spec")),
+                        "choices_count": int(q_meta.get("choices_count") or 4),
+                        "has_stem": has_stem,
+                        "stem_img_url": f"/assets/{dom}/q_crops/{parent_qid}_stem.png" if has_stem else None,
+                        "img_url": f"/assets/{dom}/q_crops/{t_qid}.png",
+                        "tags": tags,
+                    }
+                )
     all_items.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
     resp_dom = "all" if (not raw_dom or raw_dom.lower() == "all") else target_domains[0]
     return {
         "domain": resp_dom,
-        "count": len(all_items),
-        "bookmarked_ids": [it["qid"] for it in all_items],
+        "scope": scope_norm,
+        "count": saved_total,
+        "saved_count": saved_total,
+        "filtered_count": len(all_items),
+        "bookmarked_ids": [it["qid"] for it in all_items if it.get("is_saved")],
         "items": all_items,
     }
 
@@ -1376,8 +1559,11 @@ def api_set_bookmark_note(req: BookmarkNoteRequest, domain: str | None = None):
 def _all_bookmarked_pairs() -> set[tuple[str, str]]:
     pairs: set[tuple[str, str]] = set()
     for dom in list_available_domains():
-        for bm in me.get_bookmarks(dom):
+        for bm in me.get_bookmarks(dom, include_unsaved=True):
             pairs.add((dom, bm["qid"]))
+    for (t_dom, t_qid), tags in me.get_question_tags_map().items():
+        if tags:
+            pairs.add((t_dom, t_qid))
     return pairs
 
 
@@ -1482,9 +1668,9 @@ def api_query(req: QueryRequest, domain: str | None = None):
     tmua_papers = _normalize_include_tmua(req.include_tmua) if dom == "esat_math" else set()
     tmua_bm_ids: set[str] | None = None
     if req.bookmarked_only:
-        allowed_ids = set(me.get_bookmark_map(dom).keys())
+        allowed_ids = me.get_saved_id_set(dom)
         if tmua_papers:
-            tmua_bm_ids = set(me.get_bookmark_map("tmua").keys())
+            tmua_bm_ids = me.get_saved_id_set("tmua")
         if not allowed_ids and not tmua_bm_ids:
             return {"results": []}
 
@@ -2240,6 +2426,7 @@ def api_question_detail(qid: str, domain: str | None = None):
     paper_str = str(q_meta.get("paper") or meta.get("paper") or "")
 
     bm_map = me.get_bookmark_map(found_dom)
+    saved_ids = me.get_saved_id_set(found_dom)
     stats_map = _get_attempt_stats_map(found_dom)
     st = stats_map.get(target_qid, {})
     conn = me.init_user_state(found_dom)
@@ -2381,7 +2568,8 @@ def api_question_detail(qid: str, domain: str | None = None):
             "wrong_count": wrong_count,
             "pain": pain_val,
             "last_attempted_at": last_attempted_at,
-            "bookmarked": target_qid in bm_map,
+            "bookmarked": target_qid in saved_ids,
+            "is_saved": target_qid in saved_ids,
             "note": bm_map.get(target_qid, ""),
         },
         "related": related,
