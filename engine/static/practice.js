@@ -33,6 +33,21 @@
   const answers = {};
   let submitted = false;
   let paused = false;
+
+  const ICON_BOOKMARK_OUTLINE =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4V4z"/></svg>';
+  const ICON_BOOKMARK_FILLED =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4V4z"/></svg>';
+
+  function setBookmarkIconBtn(btn, isSaved) {
+    if (!btn) return;
+    const saved = Boolean(isSaved);
+    btn.classList.toggle("saved", saved);
+    btn.innerHTML = saved ? ICON_BOOKMARK_FILLED : ICON_BOOKMARK_OUTLINE;
+    btn.title = saved ? "Saved" : "Save";
+    btn.setAttribute("aria-label", saved ? "Saved" : "Save");
+    btn.setAttribute("aria-pressed", saved ? "true" : "false");
+  }
   let seconds = 0; // elapsed seconds
   let remainingSec = isTimed ? totalLimitSec : 0;
   let overtimeSec = 0;
@@ -103,10 +118,7 @@
         const navBtn = document.getElementById(`nav-${qid}`);
         const bmBtn = document.getElementById(`bm-${qid}`);
         if (navBtn) navBtn.classList.toggle("bookmarked", isSaved);
-        if (bmBtn) {
-          bmBtn.classList.toggle("saved", isSaved);
-          bmBtn.textContent = isSaved ? "Saved" : "Save";
-        }
+        if (bmBtn) setBookmarkIconBtn(bmBtn, isSaved);
       });
     })
     .catch(() => {});
@@ -237,7 +249,8 @@
            ${itemInfo.has_ms ? `<div class="p-er-title">Official Mark Scheme</div>
            <img class="p-er-img" src="${itemInfo.ms_img_url || `/assets/${itemDom}/ms_crops/${qid}.png`}" alt="Official Mark Scheme">` : ""}
            ${itemInfo.has_er ? `<div class="p-er-title" style="margin-top:10px;">${itemInfo.er_label || "Examiner's Report"}</div>
-           <img class="p-er-img" src="${itemInfo.er_img_url || `/assets/${itemDom}/er_crops/${qid}.png`}" alt="Examiner's Report">` : ""}
+           ${itemInfo.er_img_url ? `<img class="p-er-img" src="${itemInfo.er_img_url}" alt="Examiner's Report">` : ""}
+           ${itemInfo.er_text ? `<div class="md-note p-er-md" id="ms-er-md-${qid}"></div>` : ""}` : ""}
          </div>`
       : "";
     const useMarkdownBody = Boolean(!itemInfo.q_img_url && itemInfo.body_md);
@@ -250,7 +263,7 @@
         <div class="p-hdr-right">
           ${isMixed ? `<span class="ext-badge">${itemDom}</span>` : ""}
           <span class="p-qid">${qid}</span>${(data.extMap && data.extMap[qid]) ? '<span class="ext-badge">EXT</span>' : ''}
-          <button type="button" class="btn-bookmark${isSaved ? " saved" : ""}" id="bm-${qid}">${isSaved ? "Saved" : "Save"}</button>
+          <button type="button" class="btn-bookmark${isSaved ? " saved" : ""}" id="bm-${qid}" title="${isSaved ? "Saved" : "Save"}" aria-label="${isSaved ? "Saved" : "Save"}" aria-pressed="${isSaved ? "true" : "false"}">${isSaved ? ICON_BOOKMARK_FILLED : ICON_BOOKMARK_OUTLINE}</button>
         </div>
       </div>
       ${showStem ? `<div class="subpart-lbl">Shared Stem</div><img class="p-qimg" src="${itemInfo.stem_img_url}" alt="${parentQid || qid}_stem" style="margin-bottom:8px;">` : (hasStem && samePrevParent ? `<div class="subpart-lbl subpart-cont">Continues from Q${idx}</div>` : "")}
@@ -274,6 +287,17 @@
         }
       }
     }
+    if (isStructured && itemInfo.er_text) {
+      const erMdEl = card.querySelector(`#ms-er-md-${qid}`);
+      if (erMdEl) {
+        const mdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || window.renderSavedNoteMarkdown;
+        if (typeof mdFn === "function") {
+          erMdEl.innerHTML = mdFn(itemInfo.er_text);
+        } else {
+          erMdEl.textContent = itemInfo.er_text;
+        }
+      }
+    }
     const revBtn = card.querySelector(`#rev-${qid}`);
     const msBox = card.querySelector(`#ms-${qid}`);
     if (revBtn && msBox) {
@@ -294,13 +318,11 @@
       const resData = await res.json();
       if (resData.bookmarked) {
         savedSet.add(qid);
-        bmBtn.classList.add("saved");
-        bmBtn.textContent = "Saved";
+        setBookmarkIconBtn(bmBtn, true);
         navBtn.classList.add("bookmarked");
       } else {
         savedSet.delete(qid);
-        bmBtn.classList.remove("saved");
-        bmBtn.textContent = "Save";
+        setBookmarkIconBtn(bmBtn, false);
         navBtn.classList.remove("bookmarked");
       }
     });
@@ -404,12 +426,24 @@
         if (erBox) {
           const itemDom = info.domain || itemDomains[qid] || domain;
           const erLabel = info.er_label || "Examiner's Report / Solution";
-          if (!erLabel) {
+          const sessionItem = (data.items || []).find((x) => x.qid === qid) || {};
+          const erText = info.er_text || sessionItem.er_text || "";
+          const erImgUrl = info.er_img_url || sessionItem.er_img_url || null;
+          if (!erLabel || (!erText && !erImgUrl && !info.er_html)) {
             erBox.classList.add("hidden");
             erBox.innerHTML = "";
+          } else if (erText || (info.has_er && !erImgUrl)) {
+            const mdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || window.renderSavedNoteMarkdown;
+            const erMdHtml = erText
+              ? (typeof mdFn === "function" ? mdFn(erText) : erText.replace(/</g, "&lt;"))
+              : "";
+            erBox.innerHTML = `<div class="p-er-title">${erLabel}</div>` +
+              (erImgUrl ? `<img class="p-er-img" src="${erImgUrl}" alt="${erLabel}">` : "") +
+              (erMdHtml ? `<div class="md-note p-er-md">${erMdHtml}</div>` : "");
+            erBox.classList.remove("hidden");
           } else {
             erBox.innerHTML = `<div class="p-er-title">${erLabel}</div>
-              <img class="p-er-img" src="/assets/${itemDom}/er_crops/${qid}.png" alt="${erLabel}">`;
+              <img class="p-er-img" src="${erImgUrl || `/assets/${itemDom}/er_crops/${qid}.png`}" alt="${erLabel}">`;
             const erImg = erBox.querySelector("img");
             erImg.addEventListener("load", () => {
               erBox.classList.remove("hidden");
@@ -448,12 +482,6 @@
                   img_url: `/assets/${itemDom}/q_crops/${qid}.png`,
                   note: noteVal,
                   afterSave: async (savedTxt) => {
-                    savedSet.add(qid);
-                    const bmBtn = document.getElementById(`bm-${qid}`);
-                    if (bmBtn) {
-                      bmBtn.classList.add("saved");
-                      bmBtn.textContent = "Saved";
-                    }
                     renderReviewNoteBox(qid, itemDom, savedTxt, true);
                   },
                 },

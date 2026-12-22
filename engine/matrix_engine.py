@@ -188,7 +188,7 @@ def rebuild_index(domain: str = DEFAULT_DOMAIN) -> dict:
                 "images": images,
                 "crop": crop,
             }
-            for opt_k in ("series", "year", "paper", "q_num", "parent_qid", "part", "section", "marks", "stem_crops", "part_crops", "ms_scope", "crops", "ms_crops", "er_crops", "choices_count", "depends_on", "out_of_spec", "also_in", "needs_domain_verify"):
+            for opt_k in ("series", "year", "paper", "q_num", "parent_qid", "part", "section", "marks", "stem_crops", "part_crops", "ms_scope", "crops", "ms_crops", "er_crops", "er_md", "choices_count", "depends_on", "out_of_spec", "also_in", "needs_domain_verify"):
                 if meta.get(opt_k) is not None:
                     rec[opt_k] = meta[opt_k]
             records.append(rec)

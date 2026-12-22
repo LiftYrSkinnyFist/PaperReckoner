@@ -400,6 +400,18 @@ def _build_notes_appendix_html(note_entries: list[dict]) -> str:
       background: #f4f4f4;
       font-weight: 700;
     }}
+    .q-body img {{
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin: 6pt 0;
+    }}
+    .er-section {{ break-before: page; page-break-before: always; }}
+    .er-section h2 {{ margin: 0 0 10pt 0; font-size: 12.5pt; border-bottom: 1pt solid #222; padding-bottom: 4pt; }}
+    .er-item {{ margin: 0 0 14pt 0; }}
+    .er-item-hdr {{ font-size: 9pt; font-weight: 700; color: #222; margin: 0 0 4pt 0; }}
+    .er-img {{ display: block; max-width: 100%; height: auto; margin: 4pt 0 8pt 0; border: 0.5pt solid #e5e7eb; }}
+    .er-text {{ font-size: 9.2pt; line-height: 1.5; }}
     .md-note img {{
       display: block;
       max-width: 100%;
@@ -595,11 +607,70 @@ def _render_notes_appendix_pdf(note_entries: list[dict]) -> tuple[bytes | None, 
         return _render_notes_appendix_fallback_pymupdf(note_entries), "pymupdf_fallback"
 
 
+def _rewrite_domain_md_images(md_text: str, dom_dir: Path) -> str:
+    """Rewrite relative ../assets/... and assets/... Markdown image links to jailed file:/// URIs."""
+    root = dom_dir.resolve()
+
+    def _repl(match: re.Match[str]) -> str:
+        alt = match.group(1)
+        ref = match.group(2).strip()
+        if ref.startswith(("http://", "https://", "data:", "file://")):
+            return match.group(0)
+        rel = ref[3:] if ref.startswith("../assets/") else ref
+        if not rel.startswith("assets/"):
+            return match.group(0)
+        try:
+            target = (root / rel).resolve()
+            if not target.is_relative_to(root) or not target.is_file():
+                return match.group(0)
+            return f"![{alt}]({target.as_uri()})"
+        except Exception:
+            return match.group(0)
+
+    return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", _repl, md_text or "")
+
+
+def _resolve_markdown_er_uris(dom_dir: Path, qid: str, meta: dict) -> list[str]:
+    """Return jailed file:/// URIs for ER images declared in er_crops/er_crop or fallback assets/er_crops/<qid>.png."""
+    root = dom_dir.resolve()
+    candidates: list[str] = []
+    if isinstance(meta.get("er_crops"), list):
+        for seg in meta["er_crops"]:
+            if isinstance(seg, str) and seg.strip():
+                candidates.append(seg.strip())
+            elif isinstance(seg, dict) and seg.get("file"):
+                candidates.append(str(seg["file"]).strip())
+    if isinstance(meta.get("er_crop"), list):
+        for seg in meta["er_crop"]:
+            if isinstance(seg, dict) and seg.get("file"):
+                candidates.append(str(seg["file"]).strip())
+            elif isinstance(seg, str) and seg.strip():
+                candidates.append(seg.strip())
+    if not candidates:
+        candidates.append(f"assets/er_crops/{qid}.png")
+
+    uris: list[str] = []
+    seen: set[str] = set()
+    for raw in candidates:
+        rel = raw[3:] if raw.startswith("../assets/") else raw
+        try:
+            target = (root / rel).resolve()
+            if target.is_relative_to(root) and target.is_file():
+                uri = target.as_uri()
+                if uri not in seen:
+                    seen.add(uri)
+                    uris.append(uri)
+        except Exception:
+            continue
+    return uris
+
+
 def _build_markdown_paper_html(
     entries: list[dict],
     title_summary: str,
     header_label: str,
     include_key: bool,
+    include_er: bool = False,
 ) -> str:
     """Build 100% offline self-contained HTML for pure-Markdown co-created domain PDF export."""
     static_dir = ROOT / "engine" / "static"
@@ -621,6 +692,7 @@ def _build_markdown_paper_html(
                 "header": header_label,
                 "title": title_summary,
                 "include_key": bool(include_key),
+                "include_er": bool(include_er),
                 "date": datetime.now().strftime("%Y-%m-%d"),
             },
             ensure_ascii=False,
@@ -672,6 +744,18 @@ def _build_markdown_paper_html(
     .key-table {{ border-collapse: collapse; width: 100%; font-size: 9pt; }}
     .key-table th, .key-table td {{ border: 0.6pt solid #ccc; padding: 4pt 7pt; text-align: left; }}
     .key-table th {{ background: #f4f4f4; font-weight: 700; }}
+    .q-body img {{
+      display: block;
+      max-width: 100%;
+      height: auto;
+      margin: 6pt 0;
+    }}
+    .er-section {{ break-before: page; page-break-before: always; }}
+    .er-section h2 {{ margin: 0 0 10pt 0; font-size: 12.5pt; border-bottom: 1pt solid #222; padding-bottom: 4pt; }}
+    .er-item {{ margin: 0 0 14pt 0; }}
+    .er-item-hdr {{ font-size: 9pt; font-weight: 700; color: #222; margin: 0 0 4pt 0; }}
+    .er-img {{ display: block; max-width: 100%; height: auto; margin: 4pt 0 8pt 0; border: 0.5pt solid #e5e7eb; }}
+    .er-text {{ font-size: 9.2pt; line-height: 1.5; }}
     .md-note img {{
       display: block;
       max-width: 100%;
@@ -694,6 +778,7 @@ def _build_markdown_paper_html(
   </div>
   <div id="q-root"></div>
   <div id="key-root"></div>
+  <div id="er-root"></div>
   <script>
     (function () {{
       const entries = {data_json};
@@ -764,6 +849,35 @@ def _build_markdown_paper_html(
         sec.appendChild(tbl);
         kr.appendChild(sec);
       }}
+      const erItems = entries.filter((it) => (Array.isArray(it.er_uris) && it.er_uris.length) || (it.er_text && String(it.er_text).trim()));
+      if (meta.include_er && erItems.length) {{
+        const err = document.getElementById("er-root");
+        const sec = document.createElement("section");
+        sec.className = "er-section";
+        sec.innerHTML = "<h2>Examiner's Report</h2>";
+        erItems.forEach((it) => {{
+          const wrap = document.createElement("div");
+          wrap.className = "er-item";
+          wrap.innerHTML = '<div class="er-item-hdr">Q' + esc(it.seq) + ' · ' + esc(it.qid) + (it.domain ? " (" + esc(it.domain) + ")" : "") + '</div>';
+          if (Array.isArray(it.er_uris)) {{
+            it.er_uris.forEach((uri) => {{
+              const img = document.createElement("img");
+              img.className = "er-img";
+              img.src = uri;
+              img.alt = "Examiner's Report " + it.qid;
+              wrap.appendChild(img);
+            }});
+          }}
+          if (it.er_text && String(it.er_text).trim()) {{
+            const txt = document.createElement("div");
+            txt.className = "er-text";
+            txt.innerHTML = renderMd(it.er_text);
+            wrap.appendChild(txt);
+          }}
+          sec.appendChild(wrap);
+        }});
+        err.appendChild(sec);
+      }}
       window.__PR_MD_DONE = true;
     }})();
   </script>
@@ -780,6 +894,7 @@ def export_markdown_pdf(
     items: list[dict] | None = None,
     title_summary: str = "Practice Set",
     include_key: bool = True,
+    include_er: bool = False,
     notes_items: list[dict] | None = None,
 ) -> Path:
     """Export pure-Markdown co-created question packs to A4 vector PDF via offline Playwright."""
@@ -793,13 +908,15 @@ def export_markdown_pdf(
 
     entries: list[dict] = []
     for seq_idx, it in enumerate(resolved_items, start=1):
-        md_path = DOMAINS_DIR / it["domain"] / "bank" / f"{it['qid']}.md"
+        dom_dir = DOMAINS_DIR / it["domain"]
+        md_path = dom_dir / "bank" / f"{it['qid']}.md"
         if not md_path.is_file():
             continue
         raw = md_path.read_text(encoding="utf-8", errors="ignore")
         m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?(.*)$", raw, re.DOTALL)
         meta: dict = {}
         body = raw.strip()
+        er_text = ""
         if m:
             try:
                 loaded = yaml.safe_load(m.group(1))
@@ -807,7 +924,23 @@ def export_markdown_pdf(
                     meta = loaded
             except yaml.YAMLError:
                 meta = {}
-            body = re.split(r"(?m)^##\s+Examiner's Report\s*$", m.group(2), maxsplit=1)[0].strip()
+            parts = re.split(r"(?m)^##\s+Examiner's Report\s*$", m.group(2), maxsplit=1)
+            body = parts[0].strip()
+            if len(parts) > 1:
+                er_text = parts[1].strip()
+        body = _rewrite_domain_md_images(body, dom_dir)
+        er_uris = _resolve_markdown_er_uris(dom_dir, it["qid"], meta) if include_er else []
+        if include_er and not er_text:
+            er_md_ref = str(meta.get("er_md") or "").strip()
+            if er_md_ref:
+                rel = er_md_ref[3:] if er_md_ref.startswith("../assets/") else er_md_ref
+                try:
+                    import domain_inspector as di
+                    er_md_path = di.safe_resolve_domain_path(dom_dir, rel)
+                    if er_md_path.is_file():
+                        er_text = er_md_path.read_text(encoding="utf-8", errors="ignore").strip()
+                except Exception:
+                    pass
         entries.append(
             {
                 "seq": seq_idx,
@@ -815,10 +948,12 @@ def export_markdown_pdf(
                 "domain": it["domain"],
                 "body": body,
                 "answer": str(meta.get("answer") or "").strip(),
+                "er_uris": er_uris,
+                "er_text": er_text if include_er else "",
             }
         )
 
-    html_content = _build_markdown_paper_html(entries, title_summary, header_label, include_key)
+    html_content = _build_markdown_paper_html(entries, title_summary, header_label, include_key, include_er=include_er)
     pdf_bytes: bytes | None = None
     try:
         from playwright.sync_api import sync_playwright

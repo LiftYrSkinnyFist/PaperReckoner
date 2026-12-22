@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DOMAINS_ROOT = PROJECT_ROOT / "domains"
 
 DOMAIN_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
+INSPECTOR_SCHEMA_VERSION = 2
 SINGLE_LETTER_ANS_RE = re.compile(r"^[A-Ha-h]$")
 YEAR_4D_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 NAT_SPLIT_RE = re.compile(r"(\d+)")
@@ -297,6 +298,7 @@ def compute_domain_fingerprint(domain_dir: Path) -> dict[str, Any]:
     dm = domain_dir / "DOMAIN.md"
     sc = domain_dir / "schema.json"
     return {
+        "schema_version": INSPECTOR_SCHEMA_VERSION,
         "bank_count": bank_count,
         "bank_max_mtime_ns": bank_max_mtime_ns,
         "domain_md_mtime_ns": dm.stat().st_mtime_ns if dm.is_file() else 0,
@@ -410,7 +412,7 @@ def inspect_domain(domain_id: str, *, domains_root: Path | None = None, write_ca
     mcq_count = sum(1 for m in metas if SINGLE_LETTER_ANS_RE.match(str(m.get("answer") or "").strip()))
     has_mcq_answer = mcq_count >= 1
     has_ms = any(bool(m.get("ms_crop") or m.get("ms_crops")) for m in metas)
-    has_er = any(bool(m.get("er_crop") or m.get("er_crops")) for m in metas)
+    has_er = any(bool(m.get("er_crop") or m.get("er_crops") or m.get("er_md")) for m in metas)
     has_shared_stem = any(bool(m.get("parent_id") or m.get("parent_qid") or m.get("stem_crops")) for m in metas)
     raw_dir = domain_dir / "raw"
     raw_has_pdfs = raw_dir.is_dir() and any(f.suffix.lower() == ".pdf" for f in raw_dir.rglob("*.pdf"))

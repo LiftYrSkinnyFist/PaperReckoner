@@ -138,18 +138,35 @@ body {
 }
 
 .btn-bookmark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid #d4d4d4;
   background: #fff;
-  color: #111;
-  border: 1px solid #111;
-  padding: 2px 9px;
-  font-size: 11px;
-  font-weight: 600;
+  color: #333;
   cursor: pointer;
 }
-
+.btn-bookmark:hover {
+  border-color: #111;
+  color: #000;
+  background: #f5f5f5;
+}
 .btn-bookmark.saved {
-  background: #111;
-  color: #fff;
+  border-color: #111;
+  background: #fff;
+  color: #111;
+}
+.btn-bookmark.saved svg {
+  fill: currentColor;
+}
+.p-qmd {
+  font-size: 14px;
+  line-height: 1.55;
+  color: #111;
+  padding: 4px 0 8px 0;
 }
 
 .p-bookmark-note-wrap {

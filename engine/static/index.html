@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/static/katex/katex.min.css">
   <link id="exam-style-link" rel="stylesheet" href="/exam_style.css">
   <link rel="stylesheet" href="/static/note_focus.css?v=20261222_1">
-  <link rel="stylesheet" href="/static/app.css?v=20261222_1">
+  <link rel="stylesheet" href="/static/app.css?v=20261222_8">
   <script src="/static/katex/katex.min.js"></script>
   <script src="/static/katex/auto-render.min.js"></script>
   <script src="/static/vendor/marked.min.js"></script>
@@ -20,14 +20,15 @@
     <div class="brand">
       <span class="brand-title">PaperReckoner</span>
       <select id="domain-select" class="domain-select" aria-label="Select domain"></select>
-      <button id="btn-rescan-domains" class="btn-rescan" type="button" title="Rescan domains/ for newly added or updated packs">Rescan</button>
+      <button id="btn-rescan-domains" class="btn-rescan" type="button" title="Rescan Domains" aria-label="Rescan Domains"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
+      <button id="btn-add-question" class="btn-rescan hidden" type="button" title="Add Question" aria-label="Add Question"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
       <span id="rescan-status" class="rescan-status" aria-live="polite"></span>
     </div>
     <nav class="tabs" role="tablist">
-      <button class="tab-btn active" data-tab="builder" type="button">Paper Builder</button>
-      <button class="tab-btn" data-tab="locate" type="button">Screenshot Locate</button>
-      <button class="tab-btn" data-tab="pain" type="button">Pain Field &amp; Sync</button>
-      <button class="tab-btn" data-tab="saved" type="button">Saved Bank (<span id="saved-bank-count">0</span>)</button>
+      <button class="tab-btn active" data-tab="builder" type="button" title="Paper Builder" aria-label="Paper Builder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 12 12 17 22 12"/><polyline points="2 17 12 22 22 17"/></svg></button>
+      <button class="tab-btn" data-tab="locate" type="button" title="Screenshot Locate" aria-label="Screenshot Locate"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg></button>
+      <button class="tab-btn" data-tab="pain" type="button" title="Pain Field &amp; Sync" aria-label="Pain Field &amp; Sync"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>
+      <button class="tab-btn" data-tab="saved" type="button" title="Saved Bank" aria-label="Saved Bank"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4V4z"/></svg><span id="saved-bank-count" class="tab-count-badge">0</span></button>
     </nav>
   </header>
 
@@ -35,14 +36,14 @@
     <!-- TAB 1: PAPER BUILDER -->
     <section id="tab-builder" class="tab-panel active">
       <aside class="sidebar no-print">
-        <div class="panel-box">
-          <h2>Query Controls</h2>
-          <label>Mode
+        <div class="panel-box query-card">
+          <h2>Query</h2>
+          <label id="q-mode-wrap">Mode
             <select id="q-mode">
-              <option value="mode1">Mode 1: Topic Drilldown</option>
-              <option value="mode2">Mode 2: Cross-Topic Cognitive Muscle</option>
+              <option value="mode1">Topic Drilldown</option>
+              <option value="mode2">Cognitive Muscle</option>
               <option value="pain">Pain-Field Auto</option>
-              <option value="filter">Hard Filter (Syllabus / Format / Year)</option>
+              <option value="filter">Hard Filter</option>
               <option value="paper">Full Paper</option>
             </select>
           </label>
@@ -54,121 +55,132 @@
             <div id="paper-list" class="paper-list"></div>
           </div>
           <div id="standard-query-controls">
-          <label id="q-seed-wrap" class="hidden">Seed Question ID
-            <input id="q-seed" type="text" placeholder="e.g. 9702_s23_qp_12_q06">
-          </label>
-          <label id="q-syllabus-wrap">Syllabus Prefix
-            <select id="q-syllabus">
-              <option value="">All AS Topics</option>
-            </select>
-            <div id="syllabus-count-status" class="status-msg"></div>
-          </label>
-          <details id="q-sources-wrap" class="more-filters sources-details hidden">
-            <summary id="q-sources-summary">Sources: All (0)</summary>
-            <div class="sources-panel-body">
-              <div class="sources-toolbar">
-                <a href="#" id="q-sources-all" class="sources-action-link">All</a>
-                <span class="sources-toolbar-sep">&middot;</span>
-                <a href="#" id="q-sources-none" class="sources-action-link">None</a>
+            <label id="q-seed-wrap" class="hidden">Seed Question ID
+              <input id="q-seed" type="text" placeholder="e.g. 9702_s23_qp_12_q06">
+            </label>
+            <div id="q-syllabus-wrap" class="syl-field">
+              <div class="syl-label-row">
+                <label for="q-syllabus" class="syl-label-txt">Syllabus</label>
+                <span id="syllabus-count-status" class="syl-count-inline"></span>
               </div>
-              <div id="q-sources-list" class="sources-list"></div>
+              <select id="q-syllabus">
+                <option value="">All Topics</option>
+              </select>
             </div>
-          </details>
-          <div id="q-overlays-wrap" class="sources-wrap hidden">
-            <span class="sources-label">Virtual Overlay:</span>
-            <div id="q-overlays-list" class="sources-list"></div>
-          </div>
-          <div id="primary-facets-wrap" class="primary-facets-wrap"></div>
-          <div id="structured-filters-wrap" class="row-2 hidden">
-            <label>Paper Variant
-              <select id="q-paper">
-                <option value="">All Papers</option>
-              </select>
-            </label>
-            <label>Question #
-              <input id="q-num" type="number" min="1" max="30" placeholder="Any">
-            </label>
-          </div>
-          <div class="row-2">
-            <label>Count (N)
-              <input id="q-count" type="number" min="1" value="10">
-            </label>
-            <label>Attempt Status
-              <select id="q-attempt-filter">
-                <option value="unseen_first" selected>Unseen first</option>
-                <option value="unseen_only">Unseen only</option>
-                <option value="wrong_only">Wrong only</option>
-                <option value="all">All</option>
-              </select>
-            </label>
-          </div>
-          <details id="more-filters" class="more-filters">
-            <summary id="more-filters-summary">More Filters</summary>
-            <div class="more-filters-body">
-              <label id="q-primary-wrap" class="inline-check">
-                <input id="q-primary-only" type="checkbox">
-                <span>Primary topic only</span>
-              </label>
-              <label class="inline-check">
-                <input id="q-bookmarked-only" type="checkbox">
-                <span>Bookmarked only (<span id="bookmark-count">0</span>)</span>
-              </label>
-              <label>Year (Filter)
-                <input id="q-year" type="text" placeholder="e.g. 2023">
-              </label>
-              <label id="q-format-wrap">Format (Filter)
-                <select id="q-format">
-                  <option value="">Any</option>
-                  <option value="text">text</option>
-                  <option value="diagram">diagram</option>
-                  <option value="graph">graph</option>
-                  <option value="table">table</option>
-                  <option value="circuit">circuit</option>
-                  <option value="skeletal">skeletal</option>
-                  <option value="opt_graph">opt_graph</option>
+            <div class="row-2 query-count-row">
+              <div class="count-rand-col">
+                <label for="q-count" class="compact-lbl">Count</label>
+                <div class="count-rand-inline">
+                  <input id="q-count" type="number" min="1" value="10">
+                  <label class="pill-toggle" title="Random sample">
+                    <input id="q-random" type="checkbox">
+                    <span>Rand</span>
+                  </label>
+                </div>
+              </div>
+              <label class="compact-lbl">Attempt Status
+                <select id="q-attempt-filter">
+                  <option value="unseen_first" selected>Unseen first</option>
+                  <option value="unseen_only">Unseen only</option>
+                  <option value="wrong_only">Wrong only</option>
+                  <option value="all">All</option>
                 </select>
               </label>
-              <div id="dynamic-facets-wrap" class="dynamic-facets-wrap"></div>
             </div>
-          </details>
-          </div>
-          <div class="btn-row">
-            <label class="inline-check" style="margin:0;">
-              <input id="q-random" type="checkbox">
-              <span>Random Sample</span>
-            </label>
             <div id="domain-presets-wrap" class="domain-presets-wrap"></div>
+            <details id="q-sources-wrap" class="compact-drawer sources-details hidden">
+              <summary id="q-sources-summary">Sources: All (0)</summary>
+              <div class="sources-panel-body">
+                <div class="sources-toolbar">
+                  <a href="#" id="q-sources-all" class="sources-action-link">All</a>
+                  <span class="sources-toolbar-sep">&middot;</span>
+                  <a href="#" id="q-sources-none" class="sources-action-link">None</a>
+                </div>
+                <div id="q-sources-list" class="sources-list"></div>
+              </div>
+            </details>
+            <div id="q-overlays-wrap" class="overlays-pill-row hidden">
+              <div id="q-overlays-list" class="overlays-pill-list"></div>
+            </div>
+            <div id="primary-facets-wrap" class="primary-facets-wrap"></div>
+            <details id="more-filters" class="compact-drawer more-filters">
+              <summary id="more-filters-summary">Filters</summary>
+              <div class="more-filters-body">
+                <div id="structured-filters-wrap" class="row-2 hidden">
+                  <label>Paper Variant
+                    <select id="q-paper">
+                      <option value="">All Papers</option>
+                    </select>
+                  </label>
+                  <label>Question #
+                    <input id="q-num" type="number" min="1" max="30" placeholder="Any">
+                  </label>
+                </div>
+                <label id="q-primary-wrap" class="inline-check">
+                  <input id="q-primary-only" type="checkbox">
+                  <span>Primary topic only</span>
+                </label>
+                <label class="inline-check">
+                  <input id="q-bookmarked-only" type="checkbox">
+                  <span>Bookmarked only (<span id="bookmark-count">0</span>)</span>
+                </label>
+                <label>Year (Filter)
+                  <input id="q-year" type="text" placeholder="e.g. 2023">
+                </label>
+                <label id="q-format-wrap">Format (Filter)
+                  <select id="q-format">
+                    <option value="">Any</option>
+                    <option value="text">text</option>
+                    <option value="diagram">diagram</option>
+                    <option value="graph">graph</option>
+                    <option value="table">table</option>
+                    <option value="circuit">circuit</option>
+                    <option value="skeletal">skeletal</option>
+                    <option value="opt_graph">opt_graph</option>
+                  </select>
+                </label>
+                <div id="dynamic-facets-wrap" class="dynamic-facets-wrap"></div>
+              </div>
+            </details>
           </div>
-          <div class="btn-row">
-            <button id="btn-query" class="btn primary" type="button">Query &amp; Add to Cart</button>
-            <button id="btn-clear-cart" class="btn" type="button">Clear Cart</button>
+          <div class="btn-row query-actions-row">
+            <button id="btn-query" class="btn primary query-add-btn" type="button">Query &amp; Add</button>
+            <button id="btn-clear-cart" class="btn btn-clear-icon" type="button" title="Clear Cart" aria-label="Clear Cart"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
           </div>
           <div id="query-status" class="status-msg"></div>
         </div>
 
-        <div class="panel-box">
+        <div class="panel-box cart-card">
           <h2>Cart &amp; Export (<span id="cart-count">0</span>)</h2>
-          <label id="opt-appendix-wrap" class="inline-check">
-            <input id="opt-appendix" type="checkbox" checked>
-            <span id="opt-appendix-label">Include Answer Key &amp; ER Appendix</span>
-          </label>
-          <label class="inline-check">
-            <input id="opt-notes-appendix" type="checkbox">
-            <span>Include Personal Notes Appendix</span>
-          </label>
-          <div class="row-2" style="align-items:end; margin-bottom:6px;">
-            <label>Time Limit (min)
-              <input id="opt-time-limit" type="number" min="0" placeholder="0 = untimed">
+          <div class="appendix-toggle-row">
+            <label id="opt-appendix-wrap" class="inline-check">
+              <input id="opt-appendix" type="checkbox" checked>
+              <span id="opt-appendix-label">Key &amp; ER</span>
             </label>
-            <label class="inline-check" style="margin-bottom:5px;">
-              <input id="opt-auto-submit" type="checkbox" checked>
-              <span>Auto-submit at 00:00</span>
+            <label class="inline-check">
+              <input id="opt-notes-appendix" type="checkbox">
+              <span>Notes</span>
             </label>
           </div>
-          <div class="btn-row">
-            <button id="btn-export-pdf" class="btn primary" type="button">Export PDF</button>
-            <button id="btn-toggle-practice" class="btn" type="button">Practice Online</button>
-            <button id="btn-present-mode" class="btn" type="button">Presentation Mode</button>
+          <div class="timer-inline-row">
+            <label class="timer-num-lbl" for="opt-time-limit">Timer</label>
+            <input id="opt-time-limit" class="timer-num-inp" type="number" min="0" placeholder="0">
+            <span class="timer-unit">min</span>
+            <label class="inline-check timer-auto-lbl">
+              <input id="opt-auto-submit" type="checkbox" checked>
+              <span>Auto-submit</span>
+            </label>
+          </div>
+          <div class="export-actions-row">
+            <button id="btn-export-pdf" class="btn primary btn-export-item" type="button" title="Export PDF" aria-label="Export PDF">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>
+            </button>
+            <button id="btn-toggle-practice" class="btn btn-export-item" type="button" title="Practice Online" aria-label="Practice Online">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            </button>
+            <button id="btn-present-mode" class="btn btn-export-item" type="button" title="Presentation Mode" aria-label="Presentation Mode">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </button>
           </div>
           <div id="export-status" class="status-msg"></div>
           <div class="quick-add-wrap">
@@ -324,7 +336,7 @@
             <div class="saved-side-title">Tags</div>
             <div class="saved-new-tag-row">
               <input id="saved-new-tag-input" type="text" placeholder="+ New tag...">
-              <button id="btn-saved-new-tag" class="btn sm" type="button">Add</button>
+              <button id="btn-saved-new-tag" class="btn sm btn-add-tag-icon" type="button" title="Add Tag" aria-label="Add Tag"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
             </div>
             <div id="saved-tags-list" class="saved-tags-list"></div>
           </div>
@@ -413,10 +425,10 @@
       <div class="modal-header">
         <div id="detail-header-meta" class="detail-header-meta"></div>
         <div class="modal-actions">
-          <button id="btn-detail-edit-meta" class="btn sm hidden" type="button">Edit Meta</button>
-          <button id="btn-detail-save" class="btn sm" type="button">Save</button>
-          <button id="btn-detail-cart" class="btn sm primary" type="button">Add to Cart</button>
-          <button id="btn-detail-close" class="btn sm" type="button">X</button>
+          <button id="btn-detail-edit-meta" class="btn sm btn-icon btn-edit-icon hidden" type="button" title="Edit Meta" aria-label="Edit Meta"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg></button>
+          <button id="btn-detail-save" class="btn-bookmark btn-icon" type="button" title="Save" aria-label="Save"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4V4z"/></svg></button>
+          <button id="btn-detail-cart" class="btn sm btn-icon btn-cart-icon" type="button" title="Add to Cart" aria-label="Add to Cart"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="12" y1="10" x2="12" y2="18"/><line x1="8" y1="14" x2="16" y2="14"/></svg></button>
+          <button id="btn-detail-close" class="btn sm btn-icon btn-close-icon" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
         </div>
       </div>
       <div id="detail-meta-editor" class="detail-meta-editor hidden"></div>
@@ -428,7 +440,7 @@
     <div class="modal-dialog pain-sync-drawer">
       <div class="modal-header">
         <strong>Offline Score Sync (Printed Paper Sets)</strong>
-        <button id="btn-sync-close" class="btn sm" type="button">X</button>
+        <button id="btn-sync-close" class="btn sm btn-icon btn-close-icon" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
       </div>
       <div class="detail-body">
         <label>Wrong Question IDs (comma or newline separated)
@@ -443,6 +455,52 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261222_4"></script>
+  <div id="add-question-modal" class="modal-backdrop hidden no-print">
+    <div class="modal-dialog add-q-dialog">
+      <div class="modal-header">
+        <strong id="add-q-title">Add Question</strong>
+        <button id="btn-add-q-close" class="btn sm btn-icon btn-close-icon" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <form id="add-q-form" class="detail-body add-q-form">
+        <div class="add-q-grid">
+          <label>Source
+            <input id="add-q-source" type="text" list="add-q-source-list" placeholder="e.g. Official Sample">
+            <datalist id="add-q-source-list"></datalist>
+          </label>
+          <label>Syllabus Code
+            <select id="add-q-syllabus"></select>
+          </label>
+        </div>
+        <div id="add-q-facets" class="add-q-grid"></div>
+        <label>Question Prompt (Markdown; supports Ctrl+V paste chart image)
+          <textarea id="add-q-body" rows="6" placeholder="Write the question prompt here..."></textarea>
+        </label>
+        <div class="add-q-attach-row">
+          <label class="btn sm add-q-file-lbl">Attach Chart / Figure Image
+            <input id="add-q-img-input" type="file" accept="image/*" multiple hidden>
+          </label>
+          <span id="add-q-img-status" class="muted"></span>
+        </div>
+        <label>Examiner's Report / Comment (optional plain Markdown, saved as <code>er_md</code>)
+          <textarea id="add-q-er" rows="5" placeholder="Optional sample answer / examiner's comment in plain Markdown..."></textarea>
+        </label>
+        <div class="add-q-attach-row">
+          <label class="btn sm add-q-file-lbl">Attach ER Screenshot (optional)
+            <input id="add-q-er-img-input" type="file" accept="image/*" multiple hidden>
+          </label>
+          <span id="add-q-er-img-status" class="muted"></span>
+        </div>
+        <div class="add-q-actions">
+          <span id="add-q-status" class="status-msg"></span>
+          <div class="btn-row">
+            <button id="btn-add-q-cancel" class="btn sm" type="button">Cancel</button>
+            <button id="btn-add-q-save" class="btn sm primary" type="submit">Save</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=20261222_10"></script>
 </body>
 </html>

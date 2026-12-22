@@ -39,6 +39,46 @@
       .replace(/'/g, "&#39;");
   }
 
+  const ICON_DETAIL =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const ICON_BOOKMARK_OUTLINE =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4V4z"/></svg>';
+  const ICON_BOOKMARK_FILLED =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4V4z"/></svg>';
+  const ICON_REMOVE =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  const ICON_EDIT =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>';
+  const ICON_CART_ADD =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="12" y1="10" x2="12" y2="18"/><line x1="8" y1="14" x2="16" y2="14"/></svg>';
+  const ICON_CART_ADDED =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><polyline points="9 14 11 16 15 12"/></svg>';
+
+  function isItemInCart(dom, qid) {
+    const targetDom = dom || state.domain;
+    return state.cart.some((x) => (x.domain || state.domain) === targetDom && x.id === qid);
+  }
+
+  function setCartIconBtn(btn, inCart) {
+    if (!btn) return;
+    const added = Boolean(inCart);
+    btn.classList.toggle("in-cart", added);
+    btn.innerHTML = added ? ICON_CART_ADDED : ICON_CART_ADD;
+    btn.title = added ? "In Cart" : "Add to Cart";
+    btn.setAttribute("aria-label", added ? "In Cart" : "Add to Cart");
+    btn.setAttribute("aria-pressed", added ? "true" : "false");
+  }
+
+  function setBookmarkIconBtn(btn, isSaved) {
+    if (!btn) return;
+    const saved = Boolean(isSaved);
+    btn.classList.toggle("saved", saved);
+    btn.innerHTML = saved ? ICON_BOOKMARK_FILLED : ICON_BOOKMARK_OUTLINE;
+    btn.title = saved ? "Saved" : "Save";
+    btn.setAttribute("aria-label", saved ? "Saved" : "Save");
+    btn.setAttribute("aria-pressed", saved ? "true" : "false");
+  }
+
   function renderSavedNoteMarkdown(rawText) {
     const raw = rawText == null ? "" : String(rawText);
     if (!raw.trim()) return "";
@@ -402,8 +442,8 @@
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn-bookmark" + (isSaved ? " saved" : "");
-    btn.textContent = isSaved ? "Saved" : "Save";
+    btn.className = "btn-bookmark btn-icon";
+    setBookmarkIconBtn(btn, isSaved);
 
     const noteInp = document.createElement("input");
     noteInp.type = "text";
@@ -423,13 +463,11 @@
       state.bookmarkCount = Number(data.count || 0);
       if (data.bookmarked) {
         state.bookmarks[qid] = state.bookmarks[qid] || "";
-        btn.classList.add("saved");
-        btn.textContent = "Saved";
+        setBookmarkIconBtn(btn, true);
         noteInp.classList.remove("hidden");
       } else {
         delete state.bookmarks[qid];
-        btn.classList.remove("saved");
-        btn.textContent = "Save";
+        setBookmarkIconBtn(btn, false);
         noteInp.value = "";
         lastSavedNote = "";
         noteInp.classList.add("hidden");
@@ -468,6 +506,9 @@
     const sep = path.includes("?") ? "&" : "?";
     return `${path}${sep}domain=${encodeURIComponent(state.domain)}`;
   }
+
+  let syncSeriesDropdown = () => {};
+  let syncDomainControls = () => {};
 
   async function initDomains() {
     const res = await fetch("/api/domains");
@@ -555,7 +596,7 @@
         });
       }
     }
-    function syncSeriesDropdown() {
+    syncSeriesDropdown = function () {
       const wrap = document.getElementById("q-sources-wrap");
       const listEl = document.getElementById("q-sources-list");
       if (!wrap || !listEl) return;
@@ -671,14 +712,17 @@
       }
       overlays.forEach((ov) => {
         const lbl = document.createElement("label");
-        lbl.className = "source-chip";
+        lbl.className = "overlay-pill";
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.className = "overlay-cb";
         cb.value = ov.id;
-        cb.addEventListener("change", () => loadSyllabus());
+        cb.addEventListener("change", () => {
+          lbl.classList.toggle("active", cb.checked);
+          loadSyllabus();
+        });
         const sp = document.createElement("span");
-        sp.textContent = ov.label || ov.id;
+        sp.textContent = `+ ${ov.label || ov.id}`;
         lbl.append(cb, sp);
         listEl.appendChild(lbl);
       });
@@ -721,21 +765,21 @@
       if (!appWrap || !appLbl) return;
       if (!caps) {
         appWrap.classList.remove("hidden");
-        appLbl.textContent = "Include Answer Key & ER Appendix";
+        appLbl.textContent = "Key & ER";
         return;
       }
       const parts = [];
-      if (caps.has_mcq_answer) parts.push("Answer Key");
+      if (caps.has_mcq_answer) parts.push("Key");
       if (caps.has_ms) parts.push("MS");
       if (caps.has_er) parts.push("ER");
       if (!parts.length) {
         appWrap.classList.add("hidden");
       } else {
         appWrap.classList.remove("hidden");
-        appLbl.textContent = `Include ${parts.join(" & ")} Appendix`;
+        appLbl.textContent = parts.join(" & ");
       }
     }
-    function syncDomainControls() {
+    syncDomainControls = function () {
       const meta = state.domainMeta[state.domain] || {};
       const profile = meta.profile || {};
       const controls = profile.controls || {};
@@ -750,6 +794,10 @@
       syncDomainPresets();
       syncExportCapabilities();
       syncDynamicFacets();
+      const addBtn = document.getElementById("btn-add-question");
+      if (addBtn) {
+        addBtn.classList.toggle("hidden", String(profile.effective_render_mode || "").toLowerCase() !== "markdown");
+      }
       const tlInput = document.getElementById("opt-time-limit");
       if (tlInput) {
         tlInput.value = controls.default_time_limit_min != null ? String(controls.default_time_limit_min) : "";
@@ -769,9 +817,13 @@
       if (qNumEl && !isStructured) qNumEl.value = "";
 
       const modeSel = document.getElementById("q-mode");
+      const modeWrap = document.getElementById("q-mode-wrap");
       if (modeSel) {
         const m1 = modeSel.querySelector('option[value="mode1"]');
         const m2 = modeSel.querySelector('option[value="mode2"]');
+        const mPain = modeSel.querySelector('option[value="pain"]');
+        const mPaper = modeSel.querySelector('option[value="paper"]');
+        const isMarkdownOnly = String(profile.effective_render_mode || "").toLowerCase() === "markdown";
         if (m1) {
           m1.hidden = isStructured;
           m1.disabled = isStructured;
@@ -780,11 +832,21 @@
           m2.hidden = isStructured;
           m2.disabled = isStructured;
         }
+        if (mPain) {
+          mPain.hidden = isStructured && skipSyl;
+          mPain.disabled = isStructured && skipSyl;
+        }
+        if (mPaper) {
+          mPaper.hidden = isMarkdownOnly && !(meta.papers && meta.papers.length);
+          mPaper.disabled = isMarkdownOnly && !(meta.papers && meta.papers.length);
+        }
         if (isStructured && (modeSel.value === "mode1" || modeSel.value === "mode2")) {
           modeSel.value = "filter";
         } else if (!isStructured && modeSel.value === "filter") {
           modeSel.value = "mode1";
         }
+        const enabledModes = Array.from(modeSel.options).filter((o) => !o.disabled && !o.hidden);
+        if (modeWrap) modeWrap.classList.toggle("hidden", enabledModes.length <= 1);
       }
       syncSeriesDropdown();
       syncModeControls();
@@ -863,7 +925,7 @@
     const unseen = val === "__unclassified__"
       ? (state.unseenUnclassified ?? cnt)
       : (val ? (state.unseenCounts?.[val] ?? cnt) : (state.totalUnseen ?? cnt));
-    status.textContent = `Available: ${cnt} questions (${unseen} unseen)`;
+    status.textContent = `${cnt} avail · ${unseen} unseen`;
   }
 
   let sylEventsBound = false;
@@ -1049,14 +1111,16 @@
 
       const detBtn = document.createElement("button");
       detBtn.type = "button";
-      detBtn.className = "btn sm";
-      detBtn.textContent = "Detail";
+      detBtn.className = "btn sm btn-icon";
+      detBtn.innerHTML = ICON_DETAIL;
+      detBtn.title = "Detail";
+      detBtn.setAttribute("aria-label", "Detail");
       detBtn.onclick = () => openQuestionDetail(item.id, itemDom);
 
       const saveBtn = document.createElement("button");
       saveBtn.type = "button";
-      saveBtn.className = "btn-bookmark" + (isSaved ? " saved" : "");
-      saveBtn.textContent = isSaved ? "Saved" : "Save";
+      saveBtn.className = "btn-bookmark btn-icon";
+      setBookmarkIconBtn(saveBtn, isSaved);
       saveBtn.onclick = async () => {
         const res = await fetch(`/api/bookmarks/toggle?domain=${encodeURIComponent(itemDom)}`, {
           method: "POST",
@@ -1072,15 +1136,16 @@
           else delete state.bookmarks[item.id];
           updateBookmarkCountUI();
         }
-        saveBtn.classList.toggle("saved", item.bookmarked);
-        saveBtn.textContent = item.bookmarked ? "Saved" : "Save";
+        setBookmarkIconBtn(saveBtn, item.bookmarked);
         refreshSavedBankCount();
       };
 
       const rmCardBtn = document.createElement("button");
       rmCardBtn.type = "button";
-      rmCardBtn.className = "btn sm";
-      rmCardBtn.textContent = "Remove";
+      rmCardBtn.className = "btn sm btn-icon btn-rm-icon";
+      rmCardBtn.innerHTML = ICON_REMOVE;
+      rmCardBtn.title = "Remove";
+      rmCardBtn.setAttribute("aria-label", "Remove");
       rmCardBtn.onclick = () => {
         state.cart.splice(idx, 1);
         renderCart();
@@ -1236,6 +1301,8 @@
     const sum = document.getElementById("more-filters-summary");
     if (!sum) return;
     let active = 0;
+    if (document.getElementById("q-paper")?.value) active++;
+    if (document.getElementById("q-num")?.value.trim()) active++;
     if (document.getElementById("q-primary-only")?.checked) active++;
     if (document.getElementById("q-bookmarked-only")?.checked) active++;
     if (document.getElementById("q-year")?.value.trim()) active++;
@@ -1243,13 +1310,16 @@
     document.querySelectorAll('.dynamic-facet-select[data-placement="more"]').forEach((sel) => {
       if (sel.value) active++;
     });
-    sum.textContent = active > 0 ? `More Filters (${active})` : "More Filters";
+    sum.textContent = active > 0 ? `Filters (${active})` : "Filters";
   }
 
   document.getElementById("btn-rescan-domains")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-rescan-domains");
     const stEl = document.getElementById("rescan-status");
-    if (btn) btn.disabled = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("is-spinning");
+    }
     if (stEl) stEl.textContent = "Scanning...";
     try {
       const res = await fetch("/api/domains/rescan", { method: "POST" });
@@ -1287,14 +1357,21 @@
         stEl.textContent = refCnt > 0 ? `${totCnt} ready (+${refCnt})` : `${totCnt} domains ready`;
         setTimeout(() => { if (stEl.textContent.includes("ready")) stEl.textContent = ""; }, 4000);
       }
-    } catch (_) {
-      if (stEl) stEl.textContent = "Rescan failed";
+    } catch (err) {
+      console.error("Rescan domains failed:", err);
+      if (stEl) {
+        const msg = err && err.message ? err.message : String(err);
+        stEl.textContent = `Rescan failed: ${msg}`;
+      }
     } finally {
-      if (btn) btn.disabled = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("is-spinning");
+      }
     }
   });
 
-  ["q-primary-only", "q-bookmarked-only", "q-year", "q-format"].forEach((fid) => {
+  ["q-paper", "q-num", "q-primary-only", "q-bookmarked-only", "q-year", "q-format"].forEach((fid) => {
     const el = document.getElementById(fid);
     if (el) {
       el.addEventListener("change", updateMoreFiltersSummary);
@@ -1374,8 +1451,13 @@
     renderCart();
   });
 
-  function openPlaceholderWindow(title, msg) {
-    const win = window.open("about:blank", "_blank");
+  function openPlaceholderWindow(title, msg, asPopup = false) {
+    const features = asPopup
+      ? "popup=yes,width=1280,height=860,menubar=no,toolbar=no,location=yes,resizable=yes,scrollbars=yes"
+      : "";
+    const win = asPopup
+      ? window.open("about:blank", "_blank", features)
+      : window.open("about:blank", "_blank");
     if (win) {
       try {
         win.document.open();
@@ -1478,7 +1560,8 @@
     const fallbackLabel = isPresent ? "Open Presentation" : "Open Practice";
     const win = openPlaceholderWindow(
       isPresent ? "Presentation Mode" : "Practice Mode",
-      "Preparing your set..."
+      "Preparing your set...",
+      true
     );
     const dom = state.domain || document.getElementById("domain-select")?.value || "";
     const items = cart.map((q) => ({
@@ -1616,9 +1699,9 @@
         `${m.answer ? `<span class="ans-badge">Answer: ${m.answer}</span>` : ""}` +
         ` <span class="muted">(${m.match_type || data.method || ""}, ${confText}${sylText ? ` | ${sylText}` : ""})</span></span>` +
         `<div class="locate-card-actions">` +
-        `<button class="btn sm btn-detail" type="button">Detail</button>` +
-        `<button class="btn-bookmark${isSaved ? " saved" : ""} btn-loc-save" type="button">${isSaved ? "Saved" : "Save"}</button>` +
-        `<button class="btn sm primary btn-add-cart" type="button">Add to Cart</button>` +
+        `<button class="btn sm btn-icon btn-detail" type="button" title="Detail" aria-label="Detail">${ICON_DETAIL}</button>` +
+        `<button class="btn-bookmark btn-icon${isSaved ? " saved" : ""} btn-loc-save" type="button" title="${isSaved ? "Saved" : "Save"}" aria-label="${isSaved ? "Saved" : "Save"}" aria-pressed="${isSaved ? "true" : "false"}">${isSaved ? ICON_BOOKMARK_FILLED : ICON_BOOKMARK_OUTLINE}</button>` +
+        `<button class="btn sm btn-icon btn-cart-icon${isItemInCart(mDom, m.id) ? " in-cart" : ""} btn-add-cart" type="button" title="${isItemInCart(mDom, m.id) ? "In Cart" : "Add to Cart"}" aria-label="${isItemInCart(mDom, m.id) ? "In Cart" : "Add to Cart"}">${isItemInCart(mDom, m.id) ? ICON_CART_ADDED : ICON_CART_ADD}</button>` +
         `<button class="btn sm btn-mark-wrong" type="button">Mark Wrong (+Pain)</button>` +
         `</div></div>` +
         `<div class="locate-preview"><img src="${m.q_img_url || `/assets/${mDom}/q_crops/${m.id}.png`}" alt="${m.id}" style="width:100%;max-width:900px;height:auto;display:block;"></div>`;
@@ -1672,11 +1755,14 @@
           else delete state.bookmarks[m.id];
           updateBookmarkCountUI();
         }
-        locSaveBtn.classList.toggle("saved", m.bookmarked);
-        locSaveBtn.textContent = m.bookmarked ? "Saved" : "Save";
+        setBookmarkIconBtn(locSaveBtn, m.bookmarked);
         refreshSavedBankCount();
       };
-      card.querySelector(".btn-add-cart").onclick = () => addQuestionToCartByDomain(mDom, m.id);
+      const locCartBtn = card.querySelector(".btn-add-cart");
+      locCartBtn.onclick = async () => {
+        await addQuestionToCartByDomain(mDom, m.id);
+        setCartIconBtn(locCartBtn, isItemInCart(mDom, m.id));
+      };
       card.querySelector(".btn-mark-wrong").onclick = async () => {
         const r = await fetch(`/api/mark?domain=${encodeURIComponent(mDom)}`, {
           method: "POST",
@@ -2230,13 +2316,17 @@
         `<td>${lastHtml}</td>` +
         `<td><strong>${q.pain_weight}</strong></td>` +
         `<td class="btn-row">` +
-        `<button type="button" class="btn sm btn-pq-det">Detail</button>` +
-        `<button type="button" class="btn sm primary btn-pq-cart">+ Cart</button>` +
-        `<button type="button" class="btn-bookmark${isSaved ? " saved" : ""} btn-pq-save">${isSaved ? "Saved" : "Save"}</button>` +
+        `<button type="button" class="btn sm btn-icon btn-pq-det" title="Detail" aria-label="Detail">${ICON_DETAIL}</button>` +
+        `<button type="button" class="btn sm btn-icon btn-cart-icon${isItemInCart(state.domain, q.qid) ? " in-cart" : ""} btn-pq-cart" title="${isItemInCart(state.domain, q.qid) ? "In Cart" : "Add to Cart"}" aria-label="${isItemInCart(state.domain, q.qid) ? "In Cart" : "Add to Cart"}">${isItemInCart(state.domain, q.qid) ? ICON_CART_ADDED : ICON_CART_ADD}</button>` +
+        `<button type="button" class="btn-bookmark btn-icon${isSaved ? " saved" : ""} btn-pq-save" title="${isSaved ? "Saved" : "Save"}" aria-label="${isSaved ? "Saved" : "Save"}" aria-pressed="${isSaved ? "true" : "false"}">${isSaved ? ICON_BOOKMARK_FILLED : ICON_BOOKMARK_OUTLINE}</button>` +
         `</td>`;
 
       tr.querySelector(".btn-pq-det").onclick = () => openQuestionDetail(q.qid, state.domain);
-      tr.querySelector(".btn-pq-cart").onclick = () => addQuestionToCartByDomain(state.domain, q.qid);
+      const pqCartBtn = tr.querySelector(".btn-pq-cart");
+      pqCartBtn.onclick = async () => {
+        await addQuestionToCartByDomain(state.domain, q.qid);
+        setCartIconBtn(pqCartBtn, isItemInCart(state.domain, q.qid));
+      };
       const sBtn = tr.querySelector(".btn-pq-save");
       sBtn.onclick = async () => {
         const r = await fetch(`/api/bookmarks/toggle?domain=${encodeURIComponent(state.domain)}`, {
@@ -2250,8 +2340,7 @@
         if (bm.bookmarked) state.bookmarks[q.qid] = state.bookmarks[q.qid] || "";
         else delete state.bookmarks[q.qid];
         updateBookmarkCountUI();
-        sBtn.classList.toggle("saved", Boolean(bm.bookmarked));
-        sBtn.textContent = bm.bookmarked ? "Saved" : "Save";
+        setBookmarkIconBtn(sBtn, Boolean(bm.bookmarked));
         refreshSavedBankCount();
       };
 
@@ -3025,21 +3114,28 @@
       const btns = document.createElement("div");
       btns.className = "saved-btns";
       const detBtn = document.createElement("button");
-      detBtn.className = "btn sm";
+      detBtn.className = "btn sm btn-icon";
       detBtn.type = "button";
-      detBtn.textContent = "Detail";
+      detBtn.innerHTML = ICON_DETAIL;
+      detBtn.title = "Detail";
+      detBtn.setAttribute("aria-label", "Detail");
       detBtn.onclick = () => openQuestionDetail(it.qid, it.domain);
 
       const addBtn = document.createElement("button");
-      addBtn.className = "btn sm primary";
+      addBtn.className = "btn sm btn-icon btn-cart-icon";
       addBtn.type = "button";
-      addBtn.textContent = "+ Cart";
-      addBtn.onclick = () => addQuestionToCartByDomain(it.domain, it.qid);
+      setCartIconBtn(addBtn, isItemInCart(it.domain, it.qid));
+      addBtn.onclick = async () => {
+        await addQuestionToCartByDomain(it.domain, it.qid);
+        setCartIconBtn(addBtn, isItemInCart(it.domain, it.qid));
+      };
 
       const rmBtn = document.createElement("button");
-      rmBtn.className = "btn sm";
+      rmBtn.className = "btn sm btn-icon btn-rm-icon";
       rmBtn.type = "button";
-      rmBtn.textContent = "Remove";
+      rmBtn.innerHTML = ICON_REMOVE;
+      rmBtn.title = "Remove";
+      rmBtn.setAttribute("aria-label", "Remove");
       rmBtn.onclick = async () => {
         const r = await fetch(`/api/bookmarks/toggle?domain=${encodeURIComponent(it.domain)}`, {
           method: "POST",
@@ -3368,8 +3464,8 @@
     let isBookmarked = Boolean(d.user_state?.bookmarked);
     function syncDetailSaveBtn() {
       if (!saveBtn) return;
-      saveBtn.className = "btn-bookmark" + (isBookmarked ? " saved" : "");
-      saveBtn.textContent = isBookmarked ? "Saved" : "Save";
+      saveBtn.className = "btn-bookmark btn-icon";
+      setBookmarkIconBtn(saveBtn, isBookmarked);
     }
     syncDetailSaveBtn();
 
@@ -3394,29 +3490,36 @@
       };
     }
     if (cartBtn) {
-      cartBtn.onclick = () => addQuestionToCartByDomain(d.domain, d.qid);
+      setCartIconBtn(cartBtn, isItemInCart(d.domain, d.qid));
+      cartBtn.onclick = async () => {
+        await addQuestionToCartByDomain(d.domain, d.qid);
+        setCartIconBtn(cartBtn, isItemInCart(d.domain, d.qid));
+      };
     }
 
     const st = d.user_state || {};
     const statusCls = st.status === "pass" ? "pass" : (st.status === "fail" ? "fail" : "unseen");
     let ansHtml = "";
+    const erSectionInner =
+      (d.has_er && d.er_img_url
+        ? `<div class="detail-section-title" style="margin-top:10px;">${d.er_label || "Examiner's Report"}</div><img class="detail-img" src="${d.er_img_url}" alt="Examiner Report">`
+        : "") +
+      (d.has_er && d.er_text
+        ? `<div class="detail-section-title" style="margin-top:10px;">${d.er_img_url ? "Examiner's Report (Text)" : (d.er_label || "Examiner's Report")}</div><div class="md-note er-md-body" id="detail-er-md-slot"></div>`
+        : "");
     if (d.format_type === "structured") {
       ansHtml =
         `<div class="detail-section"><div class="detail-section-title">Official Mark Scheme &amp; Examiner's Report</div>` +
         (d.has_ms && d.ms_img_url
           ? `<div style="margin-bottom:10px;"><img class="detail-img" src="${d.ms_img_url}" alt="Mark Scheme"></div>`
           : `<p class="muted">No Mark Scheme image available.</p>`) +
-        (d.has_er && d.er_img_url
-          ? `<div class="detail-section-title" style="margin-top:10px;">${d.er_label || "Examiner's Report"}</div><img class="detail-img" src="${d.er_img_url}" alt="Examiner Report">`
-          : "") +
+        erSectionInner +
         `</div>`;
     } else {
       ansHtml =
         `<div class="detail-section"><div class="detail-section-title">Answer &amp; Examiner's Report</div>` +
         `${d.answer ? `<span class="ans-badge" style="margin-left:0;">Answer: ${d.answer}</span>` : `<span class="muted">No answer key</span>`}` +
-        (d.has_er && d.er_img_url
-          ? `<div style="margin-top:10px;"><div class="detail-section-title">${d.er_label || "Examiner's Report"}</div><img class="detail-img" src="${d.er_img_url}" alt="Examiner Report"></div>`
-          : "") +
+        erSectionInner +
         `</div>`;
     }
 
@@ -3431,8 +3534,8 @@
               `<div class="detail-related-row">` +
               `<span><strong>${r.qid}</strong> <span class="status-badge ${rcls}">${r.user_status}</span> <span class="muted">${rmeta}</span></span>` +
               `<span class="btn-row">` +
-              `<button type="button" class="btn sm btn-rel-detail" data-qid="${r.qid}" data-dom="${r.domain}">Detail</button>` +
-              `<button type="button" class="btn sm primary btn-rel-cart" data-qid="${r.qid}" data-dom="${r.domain}">+ Cart</button>` +
+              `<button type="button" class="btn sm btn-icon btn-rel-detail" data-qid="${r.qid}" data-dom="${r.domain}" title="Detail" aria-label="Detail">${ICON_DETAIL}</button>` +
+              `<button type="button" class="btn sm btn-icon btn-cart-icon${isItemInCart(r.domain, r.qid) ? " in-cart" : ""} btn-rel-cart" data-qid="${r.qid}" data-dom="${r.domain}" title="${isItemInCart(r.domain, r.qid) ? "In Cart" : "Add to Cart"}" aria-label="${isItemInCart(r.domain, r.qid) ? "In Cart" : "Add to Cart"}">${isItemInCart(r.domain, r.qid) ? ICON_CART_ADDED : ICON_CART_ADD}</button>` +
               `</span></div>`
             );
           })
@@ -3444,7 +3547,9 @@
         ? `<div class="subpart-lbl">Shared Stem</div><img class="detail-img" src="${d.stem_img_url}" alt="${d.parent_qid || d.qid}_stem" style="margin-bottom:8px;">`
         : "") +
       (d.part ? `<div class="subpart-lbl">Part (${escapeHtmlText(d.part)})</div>` : "") +
-      `<img class="detail-img" src="${d.q_img_url}" alt="${d.qid}">`;
+      (!d.has_q_crop && d.body_md
+        ? `<div class="md-note detail-qmd" id="detail-qmd-slot"></div>`
+        : `<img class="detail-img" src="${d.q_img_url}" alt="${d.qid}">`);
 
     bodyEl.innerHTML =
       `<div class="detail-section"><div class="detail-section-title">Question</div>` +
@@ -3462,6 +3567,15 @@
       `<div class="detail-section"><div class="detail-section-title">Related / Recommended Questions</div>` +
       `<div class="detail-related-list">${relRowsHtml}</div></div>`;
 
+    const detailMdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || renderSavedNoteMarkdown;
+    const qmdSlot = document.getElementById("detail-qmd-slot");
+    if (qmdSlot && d.body_md) {
+      qmdSlot.innerHTML = detailMdFn(d.body_md, d.domain);
+    }
+    const erMdSlot = document.getElementById("detail-er-md-slot");
+    if (erMdSlot && d.er_text) {
+      erMdSlot.innerHTML = detailMdFn(d.er_text, d.domain);
+    }
     const noteSlot = document.getElementById("detail-note-slot");
     if (noteSlot) {
       noteSlot.appendChild(
@@ -3478,12 +3592,210 @@
       b.addEventListener("click", () => openQuestionDetail(b.dataset.qid, b.dataset.dom));
     });
     bodyEl.querySelectorAll(".btn-rel-cart").forEach((b) => {
-      b.addEventListener("click", () => addQuestionToCartByDomain(b.dataset.dom, b.dataset.qid));
+      b.addEventListener("click", async () => {
+        await addQuestionToCartByDomain(b.dataset.dom, b.dataset.qid);
+        setCartIconBtn(b, isItemInCart(b.dataset.dom, b.dataset.qid));
+      });
     });
   }
 
   document.getElementById("btn-detail-close")?.addEventListener("click", () => {
     document.getElementById("question-detail-modal")?.classList.add("hidden");
+  });
+
+  // === Minimal + Add Question Modal (markdown-mode domains) ===
+  let addQFiles = [];
+  let addQErFiles = [];
+
+  function _updateAddQFileStatus() {
+    const qs = document.getElementById("add-q-img-status");
+    const es = document.getElementById("add-q-er-img-status");
+    if (qs) qs.textContent = addQFiles.length ? `${addQFiles.length} image(s): ${addQFiles.map((f) => f.name || "pasted.png").join(", ")}` : "";
+    if (es) es.textContent = addQErFiles.length ? `${addQErFiles.length} ER image(s): ${addQErFiles.map((f) => f.name || "er.png").join(", ")}` : "";
+  }
+
+  function _openAddQuestionModal() {
+    const modal = document.getElementById("add-question-modal");
+    if (!modal) return;
+    const meta = state.domainMeta[state.domain] || {};
+    const profile = meta.profile || {};
+    const titleEl = document.getElementById("add-q-title");
+    if (titleEl) titleEl.textContent = `Add Question — ${profile.display_name || state.domain}`;
+
+    // Reset inputs
+    addQFiles = [];
+    addQErFiles = [];
+    _updateAddQFileStatus();
+    const bodyEl = document.getElementById("add-q-body");
+    const erEl = document.getElementById("add-q-er");
+    const srcEl = document.getElementById("add-q-source");
+    const statusEl = document.getElementById("add-q-status");
+    if (bodyEl) bodyEl.value = "";
+    if (erEl) erEl.value = "";
+    if (srcEl) srcEl.value = "";
+    if (statusEl) statusEl.textContent = "";
+
+    // Source datalist
+    const dl = document.getElementById("add-q-source-list");
+    if (dl) {
+      dl.innerHTML = "";
+      (profile.sorted_sources || []).forEach((s) => {
+        const opt = document.createElement("option");
+        opt.value = s;
+        dl.appendChild(opt);
+      });
+    }
+
+    // Syllabus dropdown from state.syllabus or tree
+    const sylSel = document.getElementById("add-q-syllabus");
+    if (sylSel) {
+      sylSel.innerHTML = '<option value="">(None)</option>';
+      const treeTopics = (state.syllabus && Array.isArray(state.syllabus.topics)) ? state.syllabus.topics : [];
+      treeTopics.forEach((t) => {
+        const subs = Array.isArray(t.subtopics) ? t.subtopics : [];
+        if (subs.length) {
+          subs.forEach((sub) => {
+            const o = document.createElement("option");
+            o.value = String(sub.id);
+            o.textContent = `${sub.id} — ${sub.title || sub.id}`;
+            sylSel.appendChild(o);
+          });
+        } else if (t.id) {
+          const o = document.createElement("option");
+          o.value = String(t.id);
+          o.textContent = `${t.id} — ${t.title || t.id}`;
+          sylSel.appendChild(o);
+        }
+      });
+    }
+
+    // Dynamic facet inputs
+    const fWrap = document.getElementById("add-q-facets");
+    if (fWrap) {
+      fWrap.innerHTML = "";
+      const facets = Array.isArray(profile.facets) ? profile.facets : [];
+      facets.forEach((f) => {
+        const lbl = document.createElement("label");
+        lbl.textContent = f.label || f.key;
+        const explicitOrder = (f.sort && typeof f.sort === "object" && Array.isArray(f.sort.order)) ? f.sort.order : [];
+        const options = Array.from(new Set([...explicitOrder, ...(Array.isArray(f.values) ? f.values : [])]));
+        if (options.length && f.placement === "primary") {
+          const sel = document.createElement("select");
+          sel.dataset.facetKey = f.key;
+          options.forEach((val) => {
+            const o = document.createElement("option");
+            o.value = val;
+            o.textContent = val;
+            sel.appendChild(o);
+          });
+          lbl.appendChild(sel);
+        } else {
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.dataset.facetKey = f.key;
+          inp.placeholder = options.slice(0, 3).join(", ") || f.label || f.key;
+          if (options.length) {
+            const fdlId = `add-q-flist-${f.key}`;
+            const fdl = document.createElement("datalist");
+            fdl.id = fdlId;
+            options.forEach((val) => {
+              const o = document.createElement("option");
+              o.value = val;
+              fdl.appendChild(o);
+            });
+            inp.setAttribute("list", fdlId);
+            lbl.appendChild(fdl);
+          }
+          lbl.appendChild(inp);
+        }
+        fWrap.appendChild(lbl);
+      });
+    }
+    modal.classList.remove("hidden");
+  }
+
+  function _closeAddQuestionModal() {
+    document.getElementById("add-question-modal")?.classList.add("hidden");
+  }
+
+  document.getElementById("btn-add-question")?.addEventListener("click", _openAddQuestionModal);
+  document.getElementById("btn-add-q-close")?.addEventListener("click", _closeAddQuestionModal);
+  document.getElementById("btn-add-q-cancel")?.addEventListener("click", _closeAddQuestionModal);
+  document.getElementById("add-question-modal")?.addEventListener("click", (e) => {
+    if (e.target.id === "add-question-modal") _closeAddQuestionModal();
+  });
+  document.getElementById("add-q-img-input")?.addEventListener("change", (e) => {
+    addQFiles = addQFiles.concat(Array.from(e.target.files || []));
+    e.target.value = "";
+    _updateAddQFileStatus();
+  });
+  document.getElementById("add-q-er-img-input")?.addEventListener("change", (e) => {
+    addQErFiles = addQErFiles.concat(Array.from(e.target.files || []));
+    e.target.value = "";
+    _updateAddQFileStatus();
+  });
+  document.getElementById("add-q-body")?.addEventListener("paste", (e) => {
+    const items = (e.clipboardData && e.clipboardData.items) || [];
+    let added = 0;
+    for (const it of items) {
+      if (it.kind === "file" && it.type.startsWith("image/")) {
+        const blob = it.getAsFile();
+        if (blob) {
+          const ext = (blob.type.split("/")[1] || "png").replace("jpeg", "jpg");
+          const named = new File([blob], `pasted_${Date.now()}_${added + 1}.${ext}`, { type: blob.type });
+          addQFiles.push(named);
+          added += 1;
+        }
+      }
+    }
+    if (added) _updateAddQFileStatus();
+  });
+  document.getElementById("add-q-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const statusEl = document.getElementById("add-q-status");
+    const saveBtn = document.getElementById("btn-add-q-save");
+    const bodyVal = (document.getElementById("add-q-body")?.value || "").trim();
+    const erVal = (document.getElementById("add-q-er")?.value || "").trim();
+    if (!bodyVal && !addQFiles.length) {
+      if (statusEl) statusEl.textContent = "Enter a prompt or attach a chart image.";
+      return;
+    }
+    const facetsObj = {};
+    document.querySelectorAll("#add-q-facets [data-facet-key]").forEach((el) => {
+      const val = (el.value || "").trim();
+      if (val) facetsObj[el.dataset.facetKey] = val;
+    });
+    const fd = new FormData();
+    fd.append("source", (document.getElementById("add-q-source")?.value || "").trim());
+    fd.append("primary_syllabus", (document.getElementById("add-q-syllabus")?.value || "").trim());
+    fd.append("body_md", bodyVal);
+    fd.append("er_text", erVal);
+    fd.append("facets_json", JSON.stringify(facetsObj));
+    addQFiles.forEach((f) => fd.append("q_images", f));
+    addQErFiles.forEach((f) => fd.append("er_images", f));
+
+    if (saveBtn) saveBtn.disabled = true;
+    if (statusEl) statusEl.textContent = "Saving...";
+    try {
+      const res = await fetch(`/api/domains/${encodeURIComponent(state.domain)}/questions`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (statusEl) statusEl.textContent = data.detail || `Error (${res.status})`;
+        return;
+      }
+      if (statusEl) statusEl.textContent = `Saved ${data.id}`;
+      await loadDomains();
+      await loadSyllabus();
+      if (typeof runQuery === "function") await runQuery();
+      setTimeout(() => _closeAddQuestionModal(), 350);
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Failed: ${err.message || err}`;
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
   });
   document.getElementById("question-detail-modal")?.addEventListener("click", (e) => {
     if (e.target.id === "question-detail-modal") {
