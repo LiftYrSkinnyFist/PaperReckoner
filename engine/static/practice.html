@@ -4,14 +4,16 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PaperReckoner — Practice Window</title>
+  <script>(function(){try{var t=localStorage.getItem("paper_reckoner_theme");if(t==="dark"||t==="light"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}})();</script>
   <link rel="stylesheet" href="/static/katex/katex.min.css">
-  <link rel="stylesheet" href="/static/note_focus.css?v=20261222_1">
-  <link rel="stylesheet" href="/static/practice.css?v=20261222_1">
+  <link rel="stylesheet" href="/static/note_focus.css?v=20261225_1">
+  <link rel="stylesheet" href="/static/practice.css?v=20261222_2">
+  <link rel="stylesheet" href="/static/theme.css?v=20261225_6">
   <script src="/static/katex/katex.min.js"></script>
   <script src="/static/katex/auto-render.min.js"></script>
   <script src="/static/vendor/marked.min.js"></script>
   <script src="/static/vendor/purify.min.js"></script>
-  <script src="/static/note_focus.js?v=20261222_2"></script>
+  <script src="/static/note_focus.js?v=20261225_7"></script>
 </head>
 <body>
   <header class="p-topbar">
@@ -22,8 +24,9 @@
     <div class="p-controls">
       <span id="p-progress" class="badge">0 / 0</span>
       <span id="p-timer" class="badge">00:00</span>
-      <button id="btn-pause" type="button" class="btn-sec">Pause</button>
-      <button id="btn-submit" type="button" class="btn-prim">Submit &amp; Grade</button>
+      <button id="btn-pause" type="button" class="btn-sec btn-icon-top" title="Pause" aria-label="Pause"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg></button>
+      <button id="btn-submit" type="button" class="btn-submit-check" title="Submit &amp; Grade" aria-label="Submit &amp; Grade"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 12.5 9.5 18 20 6.5"/></svg></button>
+      <button id="btn-theme-toggle" class="btn-theme-toggle top-light" type="button" title="Switch to Dark Mode" aria-label="Switch to Dark Mode" aria-pressed="false"></button>
     </div>
   </header>
 
@@ -37,6 +40,7 @@
     </aside>
   </div>
 
-  <script src="/static/practice.js?v=20261222_2"></script>
+  <script src="/static/theme.js?v=20261222_1"></script>
+  <script src="/static/practice.js?v=20261225_5"></script>
 </body>
 </html>

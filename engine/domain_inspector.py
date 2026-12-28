@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DOMAINS_ROOT = PROJECT_ROOT / "domains"
 
 DOMAIN_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
-INSPECTOR_SCHEMA_VERSION = 2
+INSPECTOR_SCHEMA_VERSION = 3
 SINGLE_LETTER_ANS_RE = re.compile(r"^[A-Ha-h]$")
 YEAR_4D_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 NAT_SPLIT_RE = re.compile(r"(\d+)")
@@ -409,9 +409,24 @@ def inspect_domain(domain_id: str, *, domains_root: Path | None = None, write_ca
             has_markdown_body = True
 
     total_items = len(metas)
-    mcq_count = sum(1 for m in metas if SINGLE_LETTER_ANS_RE.match(str(m.get("answer") or "").strip()))
+    raw_opts = proto_meta.get("options")
+    declared_options: list[str] = []
+    if isinstance(raw_opts, list):
+        declared_options = [str(x).strip() for x in raw_opts if str(x).strip()]
+    elif isinstance(schema_data.get("choices"), list):
+        declared_options = [str(x).strip() for x in schema_data["choices"] if str(x).strip()]
+    _opt_upper_set = {x.upper() for x in declared_options}
+    def _is_mcq_ans(val: Any) -> bool:
+        s = str(val or "").strip().upper()
+        if not s:
+            return False
+        if _opt_upper_set:
+            return all(p.strip() in _opt_upper_set for p in s.split("/") if p.strip())
+        return bool(SINGLE_LETTER_ANS_RE.match(s))
+
+    mcq_count = sum(1 for m in metas if _is_mcq_ans(m.get("answer")))
     has_mcq_answer = mcq_count >= 1
-    has_ms = any(bool(m.get("ms_crop") or m.get("ms_crops")) for m in metas)
+    has_ms = any(bool(m.get("ms_crop") or m.get("ms_crops") or m.get("ms_md")) for m in metas)
     has_er = any(bool(m.get("er_crop") or m.get("er_crops") or m.get("er_md")) for m in metas)
     has_shared_stem = any(bool(m.get("parent_id") or m.get("parent_qid") or m.get("stem_crops")) for m in metas)
     raw_dir = domain_dir / "raw"
@@ -545,6 +560,13 @@ def inspect_domain(domain_id: str, *, domains_root: Path | None = None, write_ca
             }
             if fgroup:
                 entry["group_by"] = fgroup
+            if isinstance(fdef, dict):
+                if fdef.get("default_label"):
+                    entry["default_label"] = str(fdef["default_label"]).strip()
+                if isinstance(fdef.get("value_labels"), dict) and fdef["value_labels"]:
+                    entry["value_labels"] = {
+                        str(k).strip(): str(v).strip() for k, v in fdef["value_labels"].items()
+                    }
             facets_out.append(entry)
     elif total_items > 0:
         active_exclusions = set(EXCLUDED_FACET_KEYS)
@@ -616,6 +638,9 @@ def inspect_domain(domain_id: str, *, domains_root: Path | None = None, write_ca
     controls_out: dict[str, Any] = {
         "show_question_number": show_qnum,
     }
+    for _bool_key in ("show_paper_variant", "show_year_filter", "show_primary_only"):
+        if _bool_key in raw_controls:
+            controls_out[_bool_key] = bool(raw_controls[_bool_key])
     if raw_controls.get("default_time_limit_min") is not None:
         try:
             controls_out["default_time_limit_min"] = int(raw_controls["default_time_limit_min"])
@@ -625,8 +650,18 @@ def inspect_domain(domain_id: str, *, domains_root: Path | None = None, write_ca
         controls_out["er_label"] = str(raw_controls["er_label"]).strip()
 
     presets = proto_meta.get("presets") if isinstance(proto_meta.get("presets"), list) else []
-    display_name = str(proto_meta.get("display_name") or "").strip() or domain_id
-    category = str(proto_meta.get("category") or "").strip() or ("structured" if grading_mode == "structured" else "mcq")
+    raw_disp = str(proto_meta.get("display_name") or "").strip()
+    if raw_disp:
+        display_name = raw_disp
+    else:
+        _acronyms = {"caie": "CAIE", "igcse": "IGCSE", "esat": "ESAT", "tmua": "TMUA", "bpho": "BPhO", "mcq": "MCQ", "ielts": "IELTS"}
+        display_name = " ".join(
+            _acronyms.get(tok.lower(), tok.upper() if re.fullmatch(r"p\d+", tok.lower()) else tok.capitalize())
+            for tok in domain_id.split("_")
+            if tok
+        ) or domain_id
+    raw_cat = str(proto_meta.get("category") or "").strip()
+    category = raw_cat if raw_cat and raw_cat.lower() not in ("mcq", "structured", "mixed") else "Uncategorized"
     fingerprint = compute_domain_fingerprint(domain_dir)
 
     profile: dict[str, Any] = {
@@ -650,6 +685,79 @@ def inspect_domain(domain_id: str, *, domains_root: Path | None = None, write_ca
         "readme_md": readme_md,
         "fingerprint": fingerprint,
     }
+    if declared_options:
+        profile["options"] = declared_options
+    if isinstance(proto_meta.get("prompt_templates"), dict):
+        profile["prompt_templates"] = proto_meta["prompt_templates"]
+    if isinstance(proto_meta.get("syllabus_map"), dict):
+        profile["syllabus_map"] = proto_meta["syllabus_map"]
+    raw_sf = proto_meta.get("source_filter")
+    if isinstance(raw_sf, dict) and raw_sf.get("enabled", True):
+        raw_opts = raw_sf.get("options") if isinstance(raw_sf.get("options"), list) else []
+        raw_groups = raw_sf.get("groups") if isinstance(raw_sf.get("groups"), list) else []
+        hide_empty_books = bool(raw_sf.get("hide_empty_books", False))
+        lower_counts: dict[str, int] = {}
+        for sk, sc in source_counts.items():
+            kl = str(sk).strip().lower()
+            if kl:
+                lower_counts[kl] = lower_counts.get(kl, 0) + int(sc)
+        canonical_vals: set[str] = set()
+        all_options: list[dict[str, Any]] = []
+        display_options: list[dict[str, Any]] = []
+        for g in raw_groups:
+            if not isinstance(g, dict) or not g.get("value"):
+                continue
+            gval = str(g["value"]).strip().lower()
+            glabel = str(g.get("label") or gval)
+            greg = str(g.get("prefix_regex") or "").strip()
+            gcount = 0
+            if greg:
+                try:
+                    pat = re.compile(greg, re.IGNORECASE)
+                    gcount = sum(cnt for k, cnt in lower_counts.items() if pat.match(k))
+                except re.error:
+                    gcount = 0
+            display_options.append({
+                "value": gval,
+                "label": glabel,
+                "count": gcount,
+                "is_group": True,
+                "prefix_regex": greg,
+            })
+        for opt in raw_opts:
+            if not isinstance(opt, dict) or not opt.get("value"):
+                continue
+            oval = str(opt["value"]).strip().lower()
+            olabel = str(opt.get("label") or oval)
+            is_book = bool(opt.get("book", False))
+            ocount = lower_counts.get(oval, 0)
+            canonical_vals.add(oval)
+            all_options.append({"value": oval, "label": olabel, "book": is_book, "count": ocount})
+            if hide_empty_books and is_book and ocount == 0:
+                continue
+            display_options.append({"value": oval, "label": olabel, "book": is_book, "count": ocount})
+        # Append any non-empty custom/extra source values present on disk not already listed
+        for k in sorted(lower_counts.keys()):
+            if k not in canonical_vals and lower_counts[k] > 0:
+                display_options.append({"value": k, "label": k.capitalize(), "count": lower_counts[k], "is_extra": True})
+        profile["source_filter"] = {
+            "enabled": True,
+            "label": str(raw_sf.get("label") or "Source"),
+            "placement": str(raw_sf.get("placement") or "more"),
+            "hide_empty_books": hide_empty_books,
+            "groups": [
+                {
+                    "value": str(g["value"]).strip().lower(),
+                    "label": str(g.get("label") or g["value"]),
+                    "prefix_regex": str(g.get("prefix_regex") or "").strip(),
+                }
+                for g in raw_groups
+                if isinstance(g, dict) and g.get("value")
+            ],
+            "all_options": all_options,
+            "display_options": display_options,
+            "infer_from_qid": raw_sf.get("infer_from_qid") if isinstance(raw_sf.get("infer_from_qid"), list) else [],
+        }
     if virtual_syllabus_tree is not None:
         profile["virtual_syllabus_tree"] = virtual_syllabus_tree
 

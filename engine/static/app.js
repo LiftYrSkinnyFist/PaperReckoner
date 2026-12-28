@@ -87,17 +87,39 @@
       return `<span class="md-note-fallback">${escapeHtmlText(raw)}</span>`;
     }
 
+    const normalizeBareSuperscripts = (tex) =>
+      String(tex || "").replace(
+        /(^|\$+|\\[ ,;:!]|\\(?:quad|qquad|enspace)|[,;])[ \t]*\^(?=\{|[A-Za-z0-9])/g,
+        (m, pre) => `${pre}{}^`
+      );
+
     const mathStore = [];
     const saveMath = (expr) => {
       const idx = mathStore.length;
-      mathStore.push(expr);
+      mathStore.push(normalizeBareSuperscripts(expr));
       return `@@PR_MATH_${idx}@@`;
     };
 
     let protectedText = raw.replace(/\$\$([\s\S]+?)\$\$/g, (m) => saveMath(m));
+    protectedText = protectedText.replace(/\\\[([\s\S]+?)\\\]/g, (m) => saveMath(m));
+    protectedText = protectedText.replace(/\\\(([\s\S]+?)\\\)/g, (m) => saveMath(m));
     protectedText = protectedText.replace(/(^|[^\\])\$(?!\s)([^\n$]+?)(?<!\s)\$/g, (m, pre, body) => {
       return pre + saveMath(`$${body}$`);
     });
+
+    const codeStore = [];
+    const saveCode = (seg) => {
+      const idx = codeStore.length;
+      codeStore.push(seg);
+      return `@@PR_CODE_${idx}@@`;
+    };
+    protectedText = protectedText.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, saveCode);
+    protectedText = protectedText.replace(/`[^`\n]+`/g, saveCode);
+    protectedText = protectedText.replace(
+      /(^|[^\w=\\])==([^\s=](?:[^\n]*?[^\s=])?)==(?![=])/g,
+      "$1<mark>$2</mark>"
+    );
+    protectedText = protectedText.replace(/@@PR_CODE_(\d+)@@/g, (_, idxStr) => codeStore[Number(idxStr)] || "");
 
     let parsed = marked.parse(protectedText, { gfm: true, breaks: true });
     parsed = parsed.replace(/@@PR_MATH_(\d+)@@/g, (_, idxStr) => {
@@ -114,6 +136,27 @@
     });
     renderMath(tmp);
     return tmp.innerHTML;
+  }
+
+  function _extractPromptSnippet(rawMd) {
+    if (!rawMd) return "";
+    const lines = String(rawMd)
+      .replace(/\r\r\n/g, "\n")
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((ln) => ln.replace(/^>+\s*/, "").trim())
+      .filter((t) => {
+        if (!t) return false;
+        if (/^!\[[^\]]*\]\([^)]+\)$/.test(t)) return false;
+        if (/^you should spend about\s+\d+\s+minutes? on this task\.?$/i.test(t)) return false;
+        if (/^write about the following topic[:.]?$/i.test(t)) return false;
+        if (/^give reasons for your answer and include any relevant examples/i.test(t)) return false;
+        if (/^write at least\s+\d+\s+words\.?$/i.test(t)) return false;
+        return true;
+      })
+      .map((t) => t.replace(/\*{1,3}([^*]+)\*{1,3}/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#+\s*/, ""));
+    const s = lines.join(" ").replace(/\s+/g, " ").trim();
+    return s.length > 180 ? s.slice(0, 177).trimEnd() + "..." : s;
   }
 
   function createSavedNoteWidget(dom, qid, initialNote, onSaved, opts = {}) {
@@ -151,7 +194,8 @@
             domain: dom,
             qid,
             syllabus_primary: opts.syllabus_primary || "",
-            img_url: opts.img_url || `/assets/${dom}/q_crops/${qid}.png`,
+            img_url: opts.img_url || null,
+            snippet: opts.snippet || "",
             tags: opts.getTags ? opts.getTags() : [],
             note: currentNote,
           },
@@ -202,7 +246,8 @@
             domain: dom,
             qid,
             syllabus_primary: opts.syllabus_primary || "",
-            img_url: opts.img_url || `/assets/${dom}/q_crops/${qid}.png`,
+            img_url: opts.img_url || null,
+            snippet: opts.snippet || "",
             tags: opts.getTags ? opts.getTags() : [],
             note: ta.value,
           },
@@ -392,9 +437,18 @@
             const errData = await r.json().catch(() => ({}));
             throw new Error(errData.detail || `Save failed (HTTP ${r.status})`);
           }
+          const resData = await r.json().catch(() => ({}));
           currentNote = nextVal;
           if (dom === state.domain) {
-            state.bookmarks[qid] = nextVal;
+            if (resData.is_saved) {
+              state.bookmarks[qid] = nextVal;
+            } else {
+              delete state.bookmarks[qid];
+            }
+            if (typeof resData.count === "number") {
+              state.bookmarkCount = Number(resData.count);
+              updateBookmarkCountUI();
+            }
           }
           if (typeof onSaved === "function") onSaved(nextVal);
         } catch (err) {
@@ -484,8 +538,17 @@
         body: JSON.stringify({ domain: state.domain, qid, note: val }),
       });
       if (res.ok) {
+        const resData = await res.json().catch(() => ({}));
         lastSavedNote = val;
-        state.bookmarks[qid] = val;
+        if (resData.is_saved) {
+          state.bookmarks[qid] = val;
+        } else {
+          delete state.bookmarks[qid];
+        }
+        if (typeof resData.count === "number") {
+          state.bookmarkCount = Number(resData.count);
+          updateBookmarkCountUI();
+        }
       }
     }
 
@@ -510,13 +573,551 @@
   let syncSeriesDropdown = () => {};
   let syncDomainControls = () => {};
 
+  const RECENT_DOMAINS_KEY = "pr_recent_domains_v1";
+  let dpFocusIdx = -1;
+  let dpOrderedIds = [];
+  let dpOrganizeMode = false;
+  let dpPrefs = { groups: [], domains: {} };
+  let dpDraftPrefs = null;
+
+  function clonePrefs(p) {
+    return {
+      groups: Array.isArray(p?.groups) ? [...p.groups] : [],
+      domains: Object.fromEntries(
+        Object.entries(p?.domains || {}).map(([k, v]) => [k, { group: String(v?.group || ""), alias: String(v?.alias || "") }])
+      ),
+    };
+  }
+
+  function getDefaultDomainShortLabel(domId) {
+    const it = state.domainMeta[domId];
+    if (!it) return domId || "";
+    return it.short_label || it.profile?.display_name || it.label || domId;
+  }
+
+  function getDomainShortLabel(domId) {
+    const alias = String(dpPrefs?.domains?.[domId]?.alias || "").trim();
+    return alias || getDefaultDomainShortLabel(domId);
+  }
+
+  function getDomainCategory(domId) {
+    const userGrp = String(dpPrefs?.domains?.[domId]?.group || "").trim();
+    if (userGrp && Array.isArray(dpPrefs.groups) && dpPrefs.groups.includes(userGrp)) {
+      return userGrp;
+    }
+    if (Array.isArray(dpPrefs.groups) && dpPrefs.groups.length > 0) {
+      return "Uncategorized";
+    }
+    const it = state.domainMeta[domId];
+    const cat = String((it && (it.category || it.profile?.category)) || "").trim();
+    if (!cat || ["mcq", "structured", "mixed"].includes(cat.toLowerCase())) return "Uncategorized";
+    return cat;
+  }
+
+  function getDomainQuestionCount(domId) {
+    const it = state.domainMeta[domId];
+    if (!it) return 0;
+    return Number(it.question_count ?? it.profile?.question_count ?? 0);
+  }
+
+  function loadRecentDomains() {
+    try {
+      const raw = localStorage.getItem(RECENT_DOMAINS_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((d) => typeof d === "string" && state.domainMeta[d]).slice(0, 4) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function recordRecentDomain(domId) {
+    if (!domId) return;
+    const prev = loadRecentDomains().filter((d) => d !== domId);
+    const next = [domId, ...prev].slice(0, 4);
+    try { localStorage.setItem(RECENT_DOMAINS_KEY, JSON.stringify(next)); } catch (_) {}
+  }
+
+  function updateDomainPickerTrigger() {
+    const lbl = document.getElementById("domain-picker-label");
+    const btn = document.getElementById("domain-picker-btn");
+    if (!lbl) return;
+    const txt = getDomainShortLabel(state.domain);
+    lbl.textContent = txt || state.domain || "Select domain";
+    if (btn) btn.title = `${state.domain} — ${txt}`;
+  }
+
+  function closeDomainPicker() {
+    const pop = document.getElementById("domain-picker-popover");
+    const btn = document.getElementById("domain-picker-btn");
+    const orgBtn = document.getElementById("btn-dp-organize");
+    if (pop) pop.classList.add("hidden");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+    dpOrganizeMode = false;
+    if (orgBtn) {
+      orgBtn.classList.remove("active");
+      orgBtn.setAttribute("aria-pressed", "false");
+    }
+    document.getElementById("domain-picker-organize")?.classList.add("hidden");
+    document.getElementById("domain-picker-grid")?.classList.remove("hidden");
+    dpFocusIdx = -1;
+  }
+
+  function selectDomainById(domId) {
+    const sel = document.getElementById("domain-select");
+    if (!sel || !state.domainMeta[domId]) return;
+    recordRecentDomain(domId);
+    closeDomainPicker();
+    if (sel.value !== domId) {
+      sel.value = domId;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      updateDomainPickerTrigger();
+    }
+  }
+
+  function renderDomainPickerList(filterText = "") {
+    const grid = document.getElementById("domain-picker-grid");
+    const recentEl = document.getElementById("domain-picker-recent");
+    if (!grid) return;
+
+    const q = String(filterText || "").trim().toLowerCase();
+    const allIds = Object.keys(state.domainMeta);
+
+    // Recent strip (only when not searching)
+    if (recentEl) {
+      const recents = q ? [] : loadRecentDomains();
+      if (recents.length) {
+        recentEl.innerHTML = '<span class="dp-recent-title">Recent</span>';
+        recents.forEach((domId) => {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "dp-recent-pill" + (domId === state.domain ? " active" : "");
+          pill.textContent = getDomainShortLabel(domId);
+          pill.title = domId;
+          pill.addEventListener("click", () => selectDomainById(domId));
+          recentEl.appendChild(pill);
+        });
+        recentEl.classList.remove("hidden");
+      } else {
+        recentEl.innerHTML = "";
+        recentEl.classList.add("hidden");
+      }
+    }
+
+    const filtered = allIds.filter((domId) => {
+      if (!q) return true;
+      const lbl = getDomainShortLabel(domId).toLowerCase();
+      const cat = getDomainCategory(domId).toLowerCase();
+      return domId.toLowerCase().includes(q) || lbl.includes(q) || cat.includes(q);
+    });
+
+    grid.innerHTML = "";
+    dpOrderedIds = [];
+    if (!filtered.length) {
+      grid.innerHTML = '<div class="dp-empty">No matching domains.</div>';
+      dpFocusIdx = -1;
+      return;
+    }
+
+    const userGroups = Array.isArray(dpPrefs.groups) ? dpPrefs.groups : [];
+    const catOrder = userGroups.length
+      ? [...userGroups, "Uncategorized"]
+      : ["CAIE A-Level", "CAIE IGCSE", "Admissions", "Olympiad", "IELTS", "Custom", "Uncategorized"];
+    const groups = new Map();
+    filtered.forEach((domId) => {
+      const cat = getDomainCategory(domId);
+      if (!groups.has(cat)) groups.set(cat, []);
+      groups.get(cat).push(domId);
+    });
+
+    const sortedCats = Array.from(groups.keys()).sort((a, b) => {
+      if (a === "Uncategorized" && b !== "Uncategorized") return 1;
+      if (b === "Uncategorized" && a !== "Uncategorized") return -1;
+      const ia = catOrder.indexOf(a);
+      const ib = catOrder.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+    sortedCats.forEach((cat) => {
+      const sec = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "dp-cat-title";
+      title.textContent = cat;
+      const itemsWrap = document.createElement("div");
+      itemsWrap.className = "dp-cat-items";
+
+      groups.get(cat).sort((a, b) => a.localeCompare(b)).forEach((domId) => {
+        const idx = dpOrderedIds.length;
+        dpOrderedIds.push(domId);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.role = "option";
+        btn.dataset.domId = domId;
+        btn.dataset.dpIdx = String(idx);
+        btn.className = "dp-item" + (domId === state.domain ? " active" : "");
+        btn.title = `${domId} — ${getDomainShortLabel(domId)}`;
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "dp-item-label";
+        nameSpan.textContent = getDomainShortLabel(domId);
+        const cntSpan = document.createElement("span");
+        cntSpan.className = "dp-item-count";
+        cntSpan.textContent = String(getDomainQuestionCount(domId));
+        btn.append(nameSpan, cntSpan);
+        btn.addEventListener("click", () => selectDomainById(domId));
+        itemsWrap.appendChild(btn);
+      });
+
+      sec.append(title, itemsWrap);
+      grid.appendChild(sec);
+    });
+
+    if (dpFocusIdx >= dpOrderedIds.length) dpFocusIdx = dpOrderedIds.length - 1;
+    syncDomainPickerFocus();
+  }
+
+  function syncDomainPickerFocus() {
+    document.querySelectorAll("#domain-picker-grid .dp-item").forEach((el) => {
+      const isF = Number(el.dataset.dpIdx) === dpFocusIdx;
+      el.classList.toggle("focused", isF);
+      if (isF) el.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function renderDomainOrganizeView() {
+    const orgEl = document.getElementById("domain-picker-organize");
+    if (!orgEl) return;
+    if (!dpDraftPrefs) dpDraftPrefs = clonePrefs(dpPrefs);
+    const draft = dpDraftPrefs;
+    orgEl.innerHTML = "";
+
+    // Groups section
+    const gSec = document.createElement("div");
+    const gTitle = document.createElement("div");
+    gTitle.className = "dp-org-sec-title";
+    gTitle.textContent = "Custom Groups";
+    gSec.appendChild(gTitle);
+
+    const newRow = document.createElement("div");
+    newRow.className = "dp-org-new-grp-row";
+    const newInp = document.createElement("input");
+    newInp.type = "text";
+    newInp.id = "dp-org-new-group-input";
+    newInp.placeholder = "+ New group...";
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.id = "dp-org-add-group-btn";
+    addBtn.className = "dp-org-icon-btn dp-org-add-btn";
+    addBtn.title = "Add Group";
+    addBtn.setAttribute("aria-label", "Add Group");
+    addBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+    const doAddGroup = () => {
+      const name = newInp.value.trim();
+      if (!name || name.toLowerCase() === "uncategorized" || draft.groups.includes(name)) return;
+      draft.groups.push(name);
+      renderDomainOrganizeView();
+    };
+    addBtn.addEventListener("click", doAddGroup);
+    newInp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        doAddGroup();
+      }
+    });
+    newRow.append(newInp, addBtn);
+    gSec.appendChild(newRow);
+
+    if (draft.groups.length) {
+      const gList = document.createElement("div");
+      gList.className = "dp-org-groups-list";
+      draft.groups.forEach((gName, gi) => {
+        const row = document.createElement("div");
+        row.className = "dp-org-grp-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "dp-org-grp-name";
+        nameEl.textContent = gName;
+
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.className = "dp-org-icon-btn";
+        upBtn.title = "Move Up";
+        upBtn.textContent = "↑";
+        upBtn.disabled = gi === 0;
+        upBtn.addEventListener("click", () => {
+          if (gi <= 0) return;
+          const tmp = draft.groups[gi - 1];
+          draft.groups[gi - 1] = draft.groups[gi];
+          draft.groups[gi] = tmp;
+          renderDomainOrganizeView();
+        });
+
+        const dnBtn = document.createElement("button");
+        dnBtn.type = "button";
+        dnBtn.className = "dp-org-icon-btn";
+        dnBtn.title = "Move Down";
+        dnBtn.textContent = "↓";
+        dnBtn.disabled = gi === draft.groups.length - 1;
+        dnBtn.addEventListener("click", () => {
+          if (gi >= draft.groups.length - 1) return;
+          const tmp = draft.groups[gi + 1];
+          draft.groups[gi + 1] = draft.groups[gi];
+          draft.groups[gi] = tmp;
+          renderDomainOrganizeView();
+        });
+
+        const renBtn = document.createElement("button");
+        renBtn.type = "button";
+        renBtn.className = "dp-org-icon-btn";
+        renBtn.title = "Rename Group";
+        renBtn.innerHTML = ICON_EDIT;
+        renBtn.addEventListener("click", () => {
+          const next = window.prompt("Rename group:", gName);
+          const trimmed = String(next || "").trim();
+          if (!trimmed || trimmed === gName || trimmed.toLowerCase() === "uncategorized" || draft.groups.includes(trimmed)) return;
+          draft.groups[gi] = trimmed;
+          Object.keys(draft.domains).forEach((dk) => {
+            if (draft.domains[dk].group === gName) draft.domains[dk].group = trimmed;
+          });
+          renderDomainOrganizeView();
+        });
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "dp-org-icon-btn del";
+        delBtn.title = "Delete Group";
+        delBtn.innerHTML = ICON_REMOVE;
+        delBtn.addEventListener("click", () => {
+          draft.groups.splice(gi, 1);
+          Object.keys(draft.domains).forEach((dk) => {
+            if (draft.domains[dk].group === gName) draft.domains[dk].group = "";
+          });
+          renderDomainOrganizeView();
+        });
+
+        row.append(nameEl, upBtn, dnBtn, renBtn, delBtn);
+        gList.appendChild(row);
+      });
+      gSec.appendChild(gList);
+    }
+    orgEl.appendChild(gSec);
+
+    // Domains assignment section
+    const dSec = document.createElement("div");
+    const dTitle = document.createElement("div");
+    dTitle.className = "dp-org-sec-title";
+    dTitle.textContent = "Domains (Alias & Group)";
+    dSec.appendChild(dTitle);
+
+    const dList = document.createElement("div");
+    dList.className = "dp-org-dom-list";
+    Object.keys(state.domainMeta).sort((a, b) => a.localeCompare(b)).forEach((domId) => {
+      const entry = draft.domains[domId] || { group: "", alias: "" };
+      const row = document.createElement("div");
+      row.className = "dp-org-dom-row";
+      row.dataset.domId = domId;
+
+      const idEl = document.createElement("span");
+      idEl.className = "dp-org-dom-id";
+      idEl.textContent = domId;
+      idEl.title = domId;
+
+      const aliasInp = document.createElement("input");
+      aliasInp.type = "text";
+      aliasInp.className = "dp-org-alias-input";
+      aliasInp.placeholder = getDefaultDomainShortLabel(domId);
+      aliasInp.value = entry.alias || "";
+      aliasInp.addEventListener("input", () => {
+        if (!draft.domains[domId]) draft.domains[domId] = { group: "", alias: "" };
+        draft.domains[domId].alias = aliasInp.value;
+      });
+
+      const grpSel = document.createElement("select");
+      grpSel.className = "dp-org-grp-select";
+      const uncOpt = document.createElement("option");
+      uncOpt.value = "";
+      uncOpt.textContent = "Uncategorized";
+      grpSel.appendChild(uncOpt);
+      draft.groups.forEach((gn) => {
+        const o = document.createElement("option");
+        o.value = gn;
+        o.textContent = gn;
+        grpSel.appendChild(o);
+      });
+      grpSel.value = draft.groups.includes(entry.group) ? entry.group : "";
+      grpSel.addEventListener("change", () => {
+        if (!draft.domains[domId]) draft.domains[domId] = { group: "", alias: "" };
+        draft.domains[domId].group = grpSel.value;
+      });
+
+      row.append(idEl, aliasInp, grpSel);
+      dList.appendChild(row);
+    });
+    dSec.appendChild(dList);
+    orgEl.appendChild(dSec);
+
+    // Footer
+    const footer = document.createElement("div");
+    footer.className = "dp-org-footer";
+    const statusEl = document.createElement("span");
+    statusEl.className = "dp-org-status";
+    statusEl.textContent = "Saved locally in user_data/domain_prefs.json";
+    const doneBtn = document.createElement("button");
+    doneBtn.type = "button";
+    doneBtn.id = "dp-org-done-btn";
+    doneBtn.className = "btn sm primary";
+    doneBtn.textContent = "Done";
+    doneBtn.addEventListener("click", async () => {
+      doneBtn.disabled = true;
+      statusEl.textContent = "Saving...";
+      try {
+        const res = await fetch("/api/domains/prefs", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(draft),
+        });
+        if (!res.ok) {
+          statusEl.textContent = `Save failed (${res.status})`;
+          doneBtn.disabled = false;
+          return;
+        }
+        dpPrefs = await res.json();
+        dpDraftPrefs = null;
+        setDomainOrganizeMode(false);
+        updateDomainPickerTrigger();
+        renderDomainPickerList(document.getElementById("domain-picker-search")?.value || "");
+      } catch (err) {
+        statusEl.textContent = `Save failed: ${err && err.message ? err.message : err}`;
+        doneBtn.disabled = false;
+      }
+    });
+    footer.append(statusEl, doneBtn);
+    orgEl.appendChild(footer);
+  }
+
+  function setDomainOrganizeMode(enabled) {
+    dpOrganizeMode = Boolean(enabled);
+    const orgBtn = document.getElementById("btn-dp-organize");
+    const orgEl = document.getElementById("domain-picker-organize");
+    const gridEl = document.getElementById("domain-picker-grid");
+    const recEl = document.getElementById("domain-picker-recent");
+    if (orgBtn) {
+      orgBtn.classList.toggle("active", dpOrganizeMode);
+      orgBtn.setAttribute("aria-pressed", dpOrganizeMode ? "true" : "false");
+    }
+    if (dpOrganizeMode) {
+      dpDraftPrefs = clonePrefs(dpPrefs);
+      if (gridEl) gridEl.classList.add("hidden");
+      if (recEl) recEl.classList.add("hidden");
+      if (orgEl) orgEl.classList.remove("hidden");
+      renderDomainOrganizeView();
+    } else {
+      dpDraftPrefs = null;
+      if (orgEl) orgEl.classList.add("hidden");
+      if (gridEl) gridEl.classList.remove("hidden");
+      renderDomainPickerList(document.getElementById("domain-picker-search")?.value || "");
+    }
+  }
+
+  function openDomainPicker() {
+    const pop = document.getElementById("domain-picker-popover");
+    const btn = document.getElementById("domain-picker-btn");
+    const inp = document.getElementById("domain-picker-search");
+    if (!pop || !btn) return;
+    dpFocusIdx = -1;
+    if (inp) inp.value = "";
+    setDomainOrganizeMode(false);
+    pop.classList.remove("hidden");
+    btn.setAttribute("aria-expanded", "true");
+    if (inp) setTimeout(() => inp.focus(), 0);
+  }
+
+  let domainPickerBound = false;
+  function bindDomainPickerEvents() {
+    if (domainPickerBound) return;
+    domainPickerBound = true;
+    const btn = document.getElementById("domain-picker-btn");
+    const pop = document.getElementById("domain-picker-popover");
+    const inp = document.getElementById("domain-picker-search");
+    const orgBtn = document.getElementById("btn-dp-organize");
+    if (btn && pop) {
+      pop.addEventListener("click", (e) => e.stopPropagation());
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (pop.classList.contains("hidden")) openDomainPicker();
+        else closeDomainPicker();
+      });
+    }
+    if (orgBtn) {
+      orgBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setDomainOrganizeMode(!dpOrganizeMode);
+      });
+    }
+    if (inp) {
+      inp.addEventListener("input", () => {
+        dpFocusIdx = 0;
+        renderDomainPickerList(inp.value);
+      });
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeDomainPicker();
+          btn?.focus();
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (dpOrderedIds.length) {
+            dpFocusIdx = dpFocusIdx < dpOrderedIds.length - 1 ? dpFocusIdx + 1 : 0;
+            syncDomainPickerFocus();
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (dpOrderedIds.length) {
+            dpFocusIdx = dpFocusIdx > 0 ? dpFocusIdx - 1 : dpOrderedIds.length - 1;
+            syncDomainPickerFocus();
+          }
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          const targetId = dpOrderedIds[dpFocusIdx >= 0 ? dpFocusIdx : 0];
+          if (targetId) selectDomainById(targetId);
+        }
+      });
+    }
+    document.addEventListener("click", (e) => {
+      const root = document.getElementById("domain-picker");
+      if (root && !root.contains(e.target)) closeDomainPicker();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeDomainPicker();
+    });
+  }
+
   async function initDomains() {
+    try {
+      const bRes = await fetch("/api/build");
+      if (!bRes.ok) {
+        state.serverOutdated = true;
+      } else {
+        const bData = await bRes.json().catch(() => ({}));
+        state.serverOutdated = Number(bData.image_protocol || 0) < 2;
+      }
+      if (state.serverOutdated) {
+        const stEl = document.getElementById("rescan-status");
+        if (stEl) stEl.textContent = "Server outdated - restart PaperReckoner";
+      }
+    } catch (_) {
+      state.serverOutdated = true;
+    }
     const res = await fetch("/api/domains");
     if (!res.ok) {
       await loadSyllabus();
       return;
     }
     const data = await res.json();
+    if (data.prefs && typeof data.prefs === "object") {
+      dpPrefs = clonePrefs(data.prefs);
+    }
     const sel = document.getElementById("domain-select");
     sel.innerHTML = "";
     (data.items || []).forEach((it) => {
@@ -530,6 +1131,9 @@
       state.domain = data.default;
       sel.value = state.domain;
     }
+    bindDomainPickerEvents();
+    updateDomainPickerTrigger();
+    renderDomainPickerList("");
     function getSelectedSeriesList() {
       const listEl = document.getElementById("q-sources-list");
       if (!listEl) return null;
@@ -667,6 +1271,33 @@
       if (moreWrap) moreWrap.innerHTML = "";
       const meta = state.domainMeta[state.domain] || {};
       const profile = meta.profile || {};
+      const sf = profile.source_filter;
+      if (sf && sf.enabled && Array.isArray(sf.display_options) && sf.display_options.length && moreWrap) {
+        const lbl = document.createElement("label");
+        lbl.textContent = sf.label || "Source";
+        const sel = document.createElement("select");
+        sel.id = "q-source-filter";
+        sel.className = "dynamic-facet-select";
+        sel.dataset.facetKey = "source";
+        sel.dataset.placement = "more";
+        const anyOpt = document.createElement("option");
+        anyOpt.value = "";
+        anyOpt.textContent = "Any";
+        sel.appendChild(anyOpt);
+        sf.display_options.forEach((opt) => {
+          const o = document.createElement("option");
+          o.value = String(opt.value || "");
+          const cnt = opt.count !== undefined ? ` (${opt.count})` : "";
+          o.textContent = `${opt.label || opt.value}${cnt}`;
+          sel.appendChild(o);
+        });
+        sel.addEventListener("change", () => {
+          updateMoreFiltersSummary();
+          loadSyllabus();
+        });
+        lbl.appendChild(sel);
+        moreWrap.appendChild(lbl);
+      }
       const facets = Array.isArray(profile.facets) ? profile.facets : [];
       const skipKeys = new Set(["year", "format", "series", "source"]);
       facets.forEach((f) => {
@@ -683,16 +1314,23 @@
         sel.dataset.placement = f.placement === "primary" ? "primary" : "more";
         const anyOpt = document.createElement("option");
         anyOpt.value = "";
-        anyOpt.textContent = "Any";
+        anyOpt.textContent = f.default_label || "Any";
         sel.appendChild(anyOpt);
+        const vLabels = f.value_labels && typeof f.value_labels === "object" ? f.value_labels : {};
         vals.forEach((v) => {
           const o = document.createElement("option");
           o.value = String(v);
+          const disp = vLabels[String(v)] || String(v);
           const cnt = f.counts && f.counts[v] !== undefined ? ` (${f.counts[v]})` : "";
-          o.textContent = `${v}${cnt}`;
+          o.textContent = `${disp}${cnt}`;
           sel.appendChild(o);
         });
-        sel.addEventListener("change", updateMoreFiltersSummary);
+        sel.addEventListener("change", () => {
+          updateMoreFiltersSummary();
+          if (f.placement === "primary") {
+            loadSyllabus();
+          }
+        });
         lbl.appendChild(sel);
         target.appendChild(lbl);
       });
@@ -786,10 +1424,24 @@
       const isStructured = (meta.format_type || "mcq") === "structured";
       const skipSyl = Boolean(meta.skip_syllabus);
 
+      const showPaperVariant = controls.show_paper_variant !== undefined ? Boolean(controls.show_paper_variant) : isStructured;
+      const showQNum = controls.show_question_number !== undefined ? Boolean(controls.show_question_number) : isStructured;
+      const showPrimaryOnly = controls.show_primary_only !== undefined ? Boolean(controls.show_primary_only) : !skipSyl;
+      const showYearFilter = controls.show_year_filter !== undefined ? Boolean(controls.show_year_filter) : true;
+
       document.getElementById("q-syllabus-wrap")?.classList.toggle("hidden", skipSyl);
-      document.getElementById("structured-filters-wrap")?.classList.toggle("hidden", !(isStructured || controls.show_question_number));
-      document.getElementById("q-primary-wrap")?.classList.toggle("hidden", isStructured);
+      document.getElementById("structured-filters-wrap")?.classList.toggle("hidden", !(showPaperVariant || showQNum));
+      document.getElementById("q-primary-wrap")?.classList.toggle("hidden", !showPrimaryOnly);
+      document.getElementById("q-year-wrap")?.classList.toggle("hidden", !showYearFilter);
       document.getElementById("q-format-wrap")?.classList.toggle("hidden", isStructured);
+      if (!showPrimaryOnly) {
+        const pChk = document.getElementById("q-primary-only");
+        if (pChk) pChk.checked = false;
+      }
+      if (!showYearFilter) {
+        const yInp = document.getElementById("q-year");
+        if (yInp) yInp.value = "";
+      }
       syncDomainOverlays();
       syncDomainPresets();
       syncExportCapabilities();
@@ -859,6 +1511,8 @@
     sel.addEventListener("change", async () => {
       state.domain = sel.value;
       state.practiceMode = false;
+      recordRecentDomain(state.domain);
+      updateDomainPickerTrigger();
       syncDomainControls();
       document.getElementById("practice-banner").classList.add("hidden");
       document.getElementById("grade-summary").classList.add("hidden");
@@ -957,6 +1611,11 @@
     const cntQuery = [];
     if (serList) cntQuery.push(`series=${encodeURIComponent(serList)}`);
     if (ovParam) cntQuery.push(`overlays=${encodeURIComponent(ovParam)}`);
+    if (document.getElementById("q-primary-only")?.checked) cntQuery.push("primary_only=true");
+    const activeFacets = getSelectedDynamicFacets() || {};
+    if (Object.keys(activeFacets).length) {
+      cntQuery.push(`facets=${encodeURIComponent(JSON.stringify(activeFacets))}`);
+    }
     const cntUrl = cntQuery.length
       ? apiUrl(`/api/topic_counts?${cntQuery.join("&")}`)
       : apiUrl("/api/topic_counts");
@@ -1081,6 +1740,32 @@
       const card = document.createElement("div");
       card.className = "question-card";
       card.innerHTML = item.html;
+      // Normalize any split/empty consecutive blockquotes in .qbody into one continuous box
+      const qbodyEl = card.querySelector(".qbody");
+      if (qbodyEl) {
+        qbodyEl.classList.add("md-stem");
+        const children = Array.from(qbodyEl.children);
+        let activeBq = null;
+        for (const el of children) {
+          if (el.tagName === "BLOCKQUOTE") {
+            const hasContent = Boolean(el.textContent && el.textContent.trim()) || Boolean(el.querySelector("img, table, ul, ol"));
+            if (!activeBq) {
+              if (hasContent) {
+                activeBq = el;
+              } else {
+                el.remove();
+              }
+            } else {
+              if (hasContent) {
+                while (el.firstChild) activeBq.appendChild(el.firstChild);
+              }
+              el.remove();
+            }
+          } else {
+            activeBq = null;
+          }
+        }
+      }
       const qnum = card.querySelector(".qnum");
       if (qnum) qnum.textContent = String(idx + 1);
       const itemDom = item.domain || state.domain;
@@ -1328,6 +2013,9 @@
         if (stEl) stEl.textContent = `Err ${res.status}`;
         return;
       }
+      if (data.prefs && typeof data.prefs === "object") {
+        dpPrefs = clonePrefs(data.prefs);
+      }
       const sel = document.getElementById("domain-select");
       const prev = state.domain;
       state.domainMeta = {};
@@ -1351,6 +2039,8 @@
       }
       syncSeriesDropdown();
       syncDomainControls();
+      updateDomainPickerTrigger();
+      renderDomainPickerList(document.getElementById("domain-picker-search")?.value || "");
       const refCnt = (data.refreshed || []).length;
       const totCnt = (data.domains || []).length;
       if (stEl) {
@@ -1377,6 +2067,9 @@
       el.addEventListener("change", updateMoreFiltersSummary);
       el.addEventListener("input", updateMoreFiltersSummary);
     }
+  });
+  document.getElementById("q-primary-only")?.addEventListener("change", () => {
+    loadSyllabus();
   });
 
   document.getElementById("q-mode")?.addEventListener("change", syncModeControls);
@@ -1431,9 +2124,24 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch (_) {
+          data = null;
+        }
+      }
       if (!res.ok) {
-        status.textContent = `Error: ${data.detail || res.status}`;
+        const msg = (data && data.detail)
+          ? data.detail
+          : (rawText ? rawText.replace(/\s+/g, " ").trim().slice(0, 160) : res.statusText || "Request failed");
+        status.textContent = `Error (${res.status}): ${msg}`;
+        return;
+      }
+      if (!data) {
+        status.textContent = `Error (${res.status}): Invalid JSON response`;
         return;
       }
       if (replaceCart || modeVal === "paper") state.cart = [];
@@ -1704,7 +2412,16 @@
         `<button class="btn sm btn-icon btn-cart-icon${isItemInCart(mDom, m.id) ? " in-cart" : ""} btn-add-cart" type="button" title="${isItemInCart(mDom, m.id) ? "In Cart" : "Add to Cart"}" aria-label="${isItemInCart(mDom, m.id) ? "In Cart" : "Add to Cart"}">${isItemInCart(mDom, m.id) ? ICON_CART_ADDED : ICON_CART_ADD}</button>` +
         `<button class="btn sm btn-mark-wrong" type="button">Mark Wrong (+Pain)</button>` +
         `</div></div>` +
-        `<div class="locate-preview"><img src="${m.q_img_url || `/assets/${mDom}/q_crops/${m.id}.png`}" alt="${m.id}" style="width:100%;max-width:900px;height:auto;display:block;"></div>`;
+        ((!m.has_q_crop && m.body_md)
+          ? `<div class="locate-preview md-note md-stem"></div>`
+          : `<div class="locate-preview"><img src="${m.q_img_url || `/assets/${mDom}/q_crops/${m.id}.png`}" alt="${m.id}" style="width:100%;max-width:900px;height:auto;display:block;"></div>`);
+      if (!m.has_q_crop && m.body_md) {
+        const locPrev = card.querySelector(".locate-preview");
+        const locMdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || renderSavedNoteMarkdown;
+        if (locPrev && typeof locMdFn === "function") {
+          locPrev.innerHTML = locMdFn(m.body_md, mDom);
+        }
+      }
 
       if (m.has_ms && m.ms_img_url) {
         const msWrap = document.createElement("div");
@@ -2120,6 +2837,14 @@
     };
 
     if (painState.viewMode === "matrix") {
+      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+      const cellBorder = isDark ? "#191919" : "#ffffff";
+      const emptyFill = isDark ? "#222222" : "#f3f4f6";
+      const axisText = isDark ? "#cfcfcf" : "#374151";
+      const tipBg = isDark ? "#202020" : "#ffffff";
+      const tipBorder = isDark ? "#383838" : "#d1d5db";
+      const tipText = isDark ? "#eaeaea" : "#111827";
+
       const byChap = new Map();
       entries.forEach(([code, w]) => {
         const ch = String(code).split(".")[0];
@@ -2133,6 +2858,10 @@
         maxCols = Math.max(maxCols, byChap.get(ch).length);
       });
 
+      const targetH = Math.max(220, chapters.length * 56 + 32);
+      wrap.style.height = `${targetH}px`;
+      painState.painChart.resize();
+
       const heatData = [];
       chapters.forEach((ch, yIdx) => {
         const rowItems = byChap.get(ch);
@@ -2140,25 +2869,26 @@
           if (xIdx < rowItems.length) {
             const [code, w] = rowItems[xIdx];
             const rgb = ylOrRdRgb(w, maxVal);
+            const txtColor = contrastColor(rgb);
             heatData.push({
               value: [xIdx, yIdx, w],
               code,
               pain: w,
-              itemStyle: { color: rgbHex(rgb), borderColor: "#ffffff", borderWidth: 2, borderRadius: 3 },
+              itemStyle: { color: rgbHex(rgb), borderColor: cellBorder, borderWidth: 6, borderRadius: 4 },
               label: {
                 show: true,
-                formatter: `${code}\n${w.toFixed(1)}`,
-                color: contrastColor(rgb),
-                fontSize: 11,
-                fontWeight: "bold",
-                lineHeight: 14,
+                formatter: `{code|${code}}\n{score|${w.toFixed(1)}}`,
+                rich: {
+                  code: { color: txtColor, fontSize: 11.5, fontWeight: 600, lineHeight: 15, align: "center" },
+                  score: { color: txtColor, fontSize: 11, fontWeight: 500, lineHeight: 14, align: "center" },
+                },
               },
             });
           } else {
             heatData.push({
               value: [xIdx, yIdx, null],
               code: null,
-              itemStyle: { color: "#f3f4f6", borderColor: "#ffffff", borderWidth: 2, borderRadius: 3 },
+              itemStyle: { color: emptyFill, borderColor: cellBorder, borderWidth: 6, borderRadius: 4 },
               label: { show: false },
             });
           }
@@ -2168,12 +2898,12 @@
       painState.painChart.setOption(
         {
           animationDuration: 350,
-          grid: { left: 56, right: 16, top: 14, bottom: 18 },
+          grid: { left: 66, right: 16, top: 16, bottom: 16 },
           tooltip: {
-            backgroundColor: "#ffffff",
-            borderColor: "#d1d5db",
+            backgroundColor: tipBg,
+            borderColor: tipBorder,
             borderWidth: 1,
-            textStyle: { color: "#111827", fontSize: 12 },
+            textStyle: { color: tipText, fontSize: 12 },
             formatter: (p) => (p?.data?.code ? makeTooltip(p.data.code, p.data.pain) : ""),
           },
           xAxis: {
@@ -2187,7 +2917,7 @@
             data: chapters.map((c) => `Ch ${c}`),
             axisLine: { show: false },
             axisTick: { show: false },
-            axisLabel: { color: "#374151", fontWeight: "bold", fontSize: 11.5 },
+            axisLabel: { color: axisText, fontWeight: "bold", fontSize: 11.5, margin: 12 },
           },
           series: [
             {
@@ -2200,6 +2930,8 @@
         true
       );
     } else {
+      wrap.style.height = "";
+      painState.painChart.resize();
       const treeData = entries.map(([code, w]) => {
         const val = Number(w);
         const rgb = ylOrRdRgb(val, maxVal);
@@ -2438,6 +3170,14 @@
       if (painState.data) renderTopicPainChart(painState.data);
     });
   });
+
+  if (typeof MutationObserver !== "undefined") {
+    new MutationObserver(() => {
+      if (painState.viewMode === "matrix" && painState.data) {
+        renderTopicPainChart(painState.data);
+      }
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  }
 
   document.getElementById("btn-clear-pain-topic")?.addEventListener("click", () => {
     painState.selectedTopic = null;
@@ -2689,6 +3429,8 @@
       list.sort((a, b) => (a.syllabus_primary || "zzz").localeCompare(b.syllabus_primary || "zzz", undefined, { numeric: true }) || a.qid.localeCompare(b.qid));
     } else if (savedState.sort === "has_note") {
       list.sort((a, b) => ((b.note || "").trim() ? 1 : 0) - ((a.note || "").trim() ? 1 : 0) || String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    } else if (savedState.sort === "updated") {
+      list.sort((a, b) => String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")) || a.qid.localeCompare(b.qid));
     } else {
       list.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
     }
@@ -3039,29 +3781,13 @@
         renderSavedBatchBar();
       };
 
-      const thumbWrap = document.createElement("div");
-      thumbWrap.className = "saved-thumb-wrap";
-      if (it.has_stem && it.stem_img_url) {
-        const stemImg = document.createElement("img");
-        stemImg.className = "saved-thumb";
-        stemImg.src = it.stem_img_url;
-        stemImg.alt = `${it.parent_qid || it.qid}_stem`;
-        stemImg.style.marginBottom = "4px";
-        stemImg.onclick = () => openQuestionDetail(it.qid, it.domain);
-        thumbWrap.appendChild(stemImg);
-      }
-      const img = document.createElement("img");
-      img.className = "saved-thumb";
-      img.src = it.img_url;
-      img.alt = it.qid;
-      img.onclick = () => openQuestionDetail(it.qid, it.domain);
-      thumbWrap.appendChild(img);
-
       const meta = document.createElement("div");
       meta.className = "saved-meta";
       const topLine = document.createElement("div");
       topLine.className = "saved-meta-top";
-      topLine.innerHTML = `<strong>${it.qid}</strong> <span class="dom-tag">${it.domain}</span> <span class="muted">${it.syllabus_primary || ""}</span>`;
+      topLine.innerHTML = `<strong class="saved-qid-link" title="Open details">${it.qid}</strong> <span class="dom-tag">${it.domain}</span> <span class="muted">${it.syllabus_primary || ""}</span>`;
+      const qidLink = topLine.querySelector(".saved-qid-link");
+      if (qidLink) qidLink.onclick = () => openQuestionDetail(it.qid, it.domain);
       meta.appendChild(topLine);
 
       const chipRow = document.createElement("div");
@@ -3105,7 +3831,8 @@
           {
             compact: true,
             syllabus_primary: it.syllabus_primary || "",
-            img_url: it.img_url,
+            img_url: it.img_url || null,
+            snippet: it.snippet || "",
             getTags: () => it.tags || [],
           }
         )
@@ -3145,7 +3872,7 @@
         if (r.ok) await loadSavedBank();
       };
       btns.append(detBtn, addBtn, rmBtn);
-      row.append(chk, thumbWrap, meta, btns);
+      row.append(chk, meta, btns);
       listEl.appendChild(row);
     });
   }
@@ -3310,9 +4037,9 @@
     if (!modal || !hdrMeta || !bodyEl) return;
 
     if (metaEditor) {
-      metaEditor.classList.add("hidden");
       metaEditor.innerHTML = "";
     }
+    document.getElementById("edit-question-modal")?.classList.add("hidden");
     if (editMetaBtn) editMetaBtn.classList.add("hidden");
 
     hdrMeta.innerHTML = `<strong>${qid}</strong> <span class="muted">Loading...</span>`;
@@ -3339,12 +4066,12 @@
       `${metaTag ? `<span class="muted">${metaTag}</span>` : ""}`;
 
     if (editMetaBtn && metaEditor) {
+      const editModal = document.getElementById("edit-question-modal");
+      const editTitle = document.getElementById("edit-q-title");
+      const editBadge = document.getElementById("edit-q-domain-badge");
+      const footerStatus = document.getElementById("meta-edit-status");
       editMetaBtn.classList.remove("hidden");
       editMetaBtn.onclick = async () => {
-        if (!metaEditor.classList.contains("hidden")) {
-          metaEditor.classList.add("hidden");
-          return;
-        }
         const sch = await getDomainSchemaCached(d.domain);
         if (!sch) return;
         const sylItems = sch.syllabus_items || [];
@@ -3354,13 +4081,25 @@
         let primVal = curSyl[0] || "";
         let secVals = curSyl.slice(1);
 
+        const domProfile = (state.domainMeta[d.domain] || {}).profile || {};
+        const isPureMarkdown = d.has_locked_crop === false && String(domProfile.effective_render_mode || "").toLowerCase() === "markdown";
+        const hasDomTemplates = Boolean(domProfile.prompt_templates && domProfile.prompt_templates.variants);
         const roAlso = (d.also_in && d.also_in.length) ? `Also in: ${d.also_in.join(", ")}` : "";
+        if (editTitle) editTitle.textContent = `Edit Question — ${d.qid}`;
+        if (editBadge) editBadge.textContent = d.domain;
+        if (footerStatus) footerStatus.textContent = "";
+
         metaEditor.innerHTML =
-          `<div class="detail-meta-ro"><span>QID: <strong>${d.qid}</strong></span><span>Domain: <strong>${d.domain}</strong></span>${roAlso ? `<span>${escapeHtmlText(roAlso)}</span>` : ""}</div>` +
+          `<div class="edit-q-section">` +
+          (roAlso ? `<div class="detail-meta-ro"><span>${escapeHtmlText(roAlso)}</span></div>` : "") +
           `<div class="detail-meta-grid">` +
           (!sch.skip_syllabus
             ? `<div><label>Primary Syllabus<input id="meta-edit-prim" list="meta-edit-syl-list" value="${escapeHtmlText(primVal ? (titleMap[primVal] ? `${primVal} - ${titleMap[primVal]}` : primVal) : "")}" placeholder="Search code or title..."></label><datalist id="meta-edit-syl-list">${sylItems.map((it) => `<option value="${escapeHtmlText(it.code)} - ${escapeHtmlText(it.title)}"></option>`).join("")}</datalist></div>` +
-              `<div><label>Secondary Syllabus<div id="meta-edit-sec-chips" class="saved-chip-row" style="margin:4px 0;"></div><select id="meta-edit-sec-add"><option value="">+ Add secondary...</option>${sylItems.map((it) => `<option value="${escapeHtmlText(it.code)}">${escapeHtmlText(it.code)} - ${escapeHtmlText(it.title.slice(0, 60))}</option>`).join("")}</select></label></div>`
+              `<div><label>Secondary Syllabus<div id="meta-edit-sec-chips" class="saved-chip-row" style="margin:2px 0;"></div><select id="meta-edit-sec-add"><option value="">+ Add secondary...</option>${sylItems.map((it) => `<option value="${escapeHtmlText(it.code)}">${escapeHtmlText(it.code)} - ${escapeHtmlText(it.title.slice(0, 60))}</option>`).join("")}</select></label></div>`
+            : "") +
+          (isPureMarkdown
+            ? `<div><label>Source<input id="meta-edit-source" type="text" list="meta-edit-source-list" value="${escapeHtmlText(d.source || "")}" placeholder="e.g. c21 / specimen / recall / custom"></label><datalist id="meta-edit-source-list"></datalist></div>` +
+              `<div><label>Topic<input id="meta-edit-topic" type="text" value="${escapeHtmlText(d.topic || "")}" placeholder="Optional topic..."></label></div>`
             : "") +
           (sch.format_type !== "structured"
             ? `<div><label>Answer Key<input id="meta-edit-ans" type="text" value="${escapeHtmlText(d.answer || "")}" placeholder="e.g. B or B/C"></label></div>`
@@ -3368,11 +4107,111 @@
           (sch.supports_out_of_spec
             ? `<div style="padding-top:18px;"><label class="inline-check"><input id="meta-edit-oos" type="checkbox" ${d.out_of_spec ? "checked" : ""}><span>Out of Spec (EXT)</span></label></div>`
             : "") +
+          `</div></div>` +
+          (isPureMarkdown
+            ? `<div class="edit-q-section">` +
+              `<div class="add-q-toolbar">` +
+              `<span class="add-q-lbl-title">Question Prompt (<code>body_md</code>)</span>` +
+              `<div class="add-q-toolbar-right">` +
+              (hasDomTemplates ? `<label class="add-q-toggle-lbl"><input id="meta-edit-use-tpl" type="checkbox" checked><span>Use Exam Box Template</span></label>` : "") +
+              `<div class="add-q-mode-tabs"><button id="meta-body-tab-edit" type="button" class="btn sm active">Edit</button><button id="meta-body-tab-preview" type="button" class="btn sm">Preview</button></div>` +
+              `</div></div>` +
+              `<textarea id="meta-edit-body" rows="8">${escapeHtmlText(d.body_md || "")}</textarea>` +
+              `<div id="meta-edit-body-preview" class="md-note md-stem detail-qmd add-q-preview hidden"></div>` +
+              `<div class="add-q-attach-row"><label class="btn sm add-q-file-lbl">Attach Chart / Figure Image<input id="meta-q-img-input" type="file" accept="image/*" multiple hidden></label></div>` +
+              `<div id="meta-q-img-strip" class="img-attach-strip"></div>` +
+              `</div>` +
+              `<div class="edit-q-section">` +
+              `<div class="add-q-toolbar">` +
+              `<span class="add-q-lbl-title">Mark Scheme / Answer (<code>ms_md</code>, optional)</span>` +
+              `<div class="add-q-toolbar-right"><div class="add-q-mode-tabs"><button id="meta-ms-tab-edit" type="button" class="btn sm active">Edit</button><button id="meta-ms-tab-preview" type="button" class="btn sm">Preview</button></div></div>` +
+              `</div>` +
+              `<textarea id="meta-edit-ms" rows="4" placeholder="Optional plain Markdown mark scheme / answer...">${escapeHtmlText(d.ms_md || "")}</textarea>` +
+              `<div id="meta-edit-ms-preview" class="md-note add-q-preview hidden"></div>` +
+              `</div>`
+            : "") +
+          `<div class="edit-q-section">` +
+          `<div class="add-q-toolbar">` +
+          `<span class="add-q-lbl-title">Examiner's Report (<code>er_md</code>, optional)</span>` +
+          `<div class="add-q-toolbar-right"><div class="add-q-mode-tabs"><button id="meta-er-tab-edit" type="button" class="btn sm active">Edit</button><button id="meta-er-tab-preview" type="button" class="btn sm">Preview</button></div></div>` +
           `</div>` +
-          `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">` +
-          `<span id="meta-edit-status" class="status-msg"></span>` +
-          `<span class="btn-row"><button id="btn-meta-cancel" class="btn sm" type="button">Cancel</button><button id="btn-meta-save" class="btn sm primary" type="button">Save</button></span>` +
+          `<textarea id="meta-edit-er" rows="8" placeholder="Optional plain Markdown Examiner's Report...">${escapeHtmlText(d.er_md || d.er_text || "")}</textarea>` +
+          `<div id="meta-edit-er-preview" class="md-note md-er add-q-preview hidden"></div>` +
+          (isPureMarkdown
+            ? `<div class="add-q-attach-row"><label class="btn sm add-q-file-lbl">Attach / Replace ER Screenshot (optional)<input id="meta-er-img-input" type="file" accept="image/*" multiple hidden></label></div>` +
+              `<div id="meta-er-img-strip" class="img-attach-strip"></div>`
+            : "") +
           `</div>`;
+
+        const detailRenderFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || renderSavedNoteMarkdown;
+        function _formatMetaBodyIfNeeded(rawStr) {
+          const text = String(rawStr || "").replace(/\r\r\n/g, "\n").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+          const useTpl = Boolean(document.getElementById("meta-edit-use-tpl")?.checked);
+          if (!useTpl || !hasDomTemplates || !text) return text;
+          const pt = domProfile.prompt_templates;
+          const vKeys = Object.keys(pt.variants || {});
+          let vKey = "";
+          if (pt.facet_key && _isSyllabusPrimaryMode(domProfile)) {
+            const pCode = parsePrimCode(document.getElementById("meta-edit-prim")?.value);
+            const drv = _deriveFacetsFromSyllabus(pCode, domProfile);
+            vKey = String(drv[pt.facet_key] || "").trim();
+          }
+          if (!vKey || !pt.variants[vKey]) {
+            vKey = (pt.default_variant && pt.variants[pt.default_variant]) ? pt.default_variant : (vKeys.find((k) => pt.variants[k]?.intro) || vKeys[0] || "");
+          }
+          const variant = vKey ? pt.variants[vKey] : null;
+          if (!variant) return text;
+          return _applyPromptTemplateToText(text, variant);
+        }
+
+        function _bindMetaToggle(taId, pvId, editBtnId, pvBtnId, formatterFn, emptyMsg, getPendingFn) {
+          const ta = document.getElementById(taId);
+          const pv = document.getElementById(pvId);
+          const bEdit = document.getElementById(editBtnId);
+          const bPrev = document.getElementById(pvBtnId);
+          if (!ta || !pv || !bEdit || !bPrev) return () => {};
+          const setMode = (isPv) => {
+            if (isPv) {
+              const rawTxt = formatterFn ? formatterFn(ta.value) : ta.value;
+              const pendingList = typeof getPendingFn === "function" ? getPendingFn() : [];
+              const resolvedTxt = _resolvePendingImagesInText(rawTxt, pendingList);
+              const orphans = _getOrphanPendingImages(rawTxt, pendingList);
+              let html = resolvedTxt && resolvedTxt.trim() ? detailRenderFn(resolvedTxt, d.domain) : "";
+              if (orphans.length) {
+                html += orphans
+                  .map((e) => `<img class="md-inline-img" src="${e.url}" alt="${escapeHtmlText(e.file?.name || "image")}">`)
+                  .join("");
+              }
+              pv.innerHTML = html || `<span class="muted">${emptyMsg}</span>`;
+              ta.classList.add("hidden");
+              pv.classList.remove("hidden");
+              bEdit.classList.remove("active");
+              bPrev.classList.add("active");
+            } else {
+              ta.classList.remove("hidden");
+              pv.classList.add("hidden");
+              bEdit.classList.add("active");
+              bPrev.classList.remove("active");
+            }
+          };
+          bEdit.addEventListener("click", () => setMode(false));
+          bPrev.addEventListener("click", () => setMode(true));
+          return setMode;
+        }
+
+        const metaQExisting = isPureMarkdown ? (d.q_images || []).map((x) => ({ ...x })) : [];
+        const metaQRemoved = [];
+        const metaQPending = []; // { file, url, token }
+        const metaErExisting = isPureMarkdown ? (d.er_crops || []).map((x) => ({ ...x })) : [];
+        const metaErRemoved = [];
+        const metaErPending = []; // { file, url, token }
+
+        const setMetaBodyMode = _bindMetaToggle("meta-edit-body", "meta-edit-body-preview", "meta-body-tab-edit", "meta-body-tab-preview", _formatMetaBodyIfNeeded, "No prompt content yet.", () => metaQPending);
+        const setMetaMsMode = _bindMetaToggle("meta-edit-ms", "meta-edit-ms-preview", "meta-ms-tab-edit", "meta-ms-tab-preview", null, "No Mark Scheme / Answer to preview yet.");
+        const setMetaErMode = _bindMetaToggle("meta-edit-er", "meta-edit-er-preview", "meta-er-tab-edit", "meta-er-tab-preview", _formatErWithTemplate, "No Examiner's Report to preview yet.", () => metaErPending);
+        document.getElementById("meta-edit-use-tpl")?.addEventListener("change", () => {
+          if (!document.getElementById("meta-edit-body-preview")?.classList.contains("hidden")) setMetaBodyMode(true);
+        });
 
         function parsePrimCode(rawStr) {
           const s = String(rawStr || "").trim();
@@ -3413,36 +4252,188 @@
           e.target.value = "";
         });
 
-        document.getElementById("btn-meta-cancel")?.addEventListener("click", () => {
-          metaEditor.classList.add("hidden");
-        });
+        function _revokeMetaPending() {
+          metaQPending.forEach((e) => { try { URL.revokeObjectURL(e.url); } catch (_) {} });
+          metaErPending.forEach((e) => { try { URL.revokeObjectURL(e.url); } catch (_) {} });
+          metaQPending.length = 0;
+          metaErPending.length = 0;
+        }
+        function _syncMetaStrips() {
+          _renderAttachStrip(
+            document.getElementById("meta-q-img-strip"),
+            metaQExisting,
+            metaQPending,
+            (idx) => {
+              const [rem] = metaQExisting.splice(idx, 1);
+              if (rem && rem.ref) {
+                metaQRemoved.push(rem.ref);
+                _removeImageTokenFromText(document.getElementById("meta-edit-body"), rem.ref);
+              }
+              _syncMetaStrips();
+            },
+            (idx) => {
+              const [rem] = metaQPending.splice(idx, 1);
+              if (rem) {
+                if (rem.token) _removeImageTokenFromText(document.getElementById("meta-edit-body"), `pending:${rem.token}`);
+                if (rem.url) { try { URL.revokeObjectURL(rem.url); } catch (_) {} }
+              }
+              _syncMetaStrips();
+            }
+          );
+          _renderAttachStrip(
+            document.getElementById("meta-er-img-strip"),
+            metaErExisting,
+            metaErPending,
+            (idx) => {
+              const [rem] = metaErExisting.splice(idx, 1);
+              if (rem && rem.ref) {
+                metaErRemoved.push(rem.ref);
+                _removeImageTokenFromText(document.getElementById("meta-edit-er"), rem.ref);
+              }
+              _syncMetaStrips();
+            },
+            (idx) => {
+              const [rem] = metaErPending.splice(idx, 1);
+              if (rem) {
+                if (rem.token) _removeImageTokenFromText(document.getElementById("meta-edit-er"), `pending:${rem.token}`);
+                if (rem.url) { try { URL.revokeObjectURL(rem.url); } catch (_) {} }
+              }
+              _syncMetaStrips();
+            }
+          );
+          if (!document.getElementById("meta-edit-body-preview")?.classList.contains("hidden")) setMetaBodyMode(true);
+          if (!document.getElementById("meta-edit-er-preview")?.classList.contains("hidden")) setMetaErMode(true);
+        }
+        if (isPureMarkdown) {
+          _buildSourceDatalist(document.getElementById("meta-edit-source-list"), domProfile);
+          _syncMetaStrips();
+          document.getElementById("meta-q-img-input")?.addEventListener("change", (ev) => {
+            const ta = document.getElementById("meta-edit-body");
+            Array.from(ev.target.files || []).forEach((file) => {
+              const token = _makePendingToken();
+              metaQPending.push({ file, url: URL.createObjectURL(file), token });
+              _insertAtCursor(ta, `![image](pending:${token})`);
+            });
+            ev.target.value = "";
+            _syncMetaStrips();
+          });
+          document.getElementById("meta-er-img-input")?.addEventListener("change", (ev) => {
+            const ta = document.getElementById("meta-edit-er");
+            Array.from(ev.target.files || []).forEach((file) => {
+              const token = _makePendingToken();
+              metaErPending.push({ file, url: URL.createObjectURL(file), token });
+              _insertAtCursor(ta, `![image](pending:${token})`);
+            });
+            ev.target.value = "";
+            _syncMetaStrips();
+          });
+          document.getElementById("meta-edit-body")?.addEventListener("paste", (ev) => {
+            const pasted = _extractPastedImageFiles(ev);
+            if (pasted.length) {
+              ev.preventDefault();
+              const ta = document.getElementById("meta-edit-body");
+              pasted.forEach((file) => {
+                const token = _makePendingToken();
+                metaQPending.push({ file, url: URL.createObjectURL(file), token });
+                _insertAtCursor(ta, `![image](pending:${token})`);
+              });
+              _syncMetaStrips();
+            }
+          });
+          document.getElementById("meta-edit-er")?.addEventListener("paste", (ev) => {
+            const pasted = _extractPastedImageFiles(ev);
+            if (pasted.length) {
+              ev.preventDefault();
+              const ta = document.getElementById("meta-edit-er");
+              pasted.forEach((file) => {
+                const token = _makePendingToken();
+                metaErPending.push({ file, url: URL.createObjectURL(file), token });
+                _insertAtCursor(ta, `![image](pending:${token})`);
+              });
+              _syncMetaStrips();
+            }
+          });
+        }
 
-        document.getElementById("btn-meta-save")?.addEventListener("click", async () => {
+        const closeEditModal = () => {
+          _revokeMetaPending();
+          setMetaBodyMode(false);
+          setMetaMsMode(false);
+          setMetaErMode(false);
+          if (editModal) editModal.classList.add("hidden");
+        };
+        const closeBtnEl = document.getElementById("btn-edit-q-close");
+        if (closeBtnEl) closeBtnEl.onclick = closeEditModal;
+        const cancelBtnEl = document.getElementById("btn-meta-cancel");
+        if (cancelBtnEl) cancelBtnEl.onclick = closeEditModal;
+        if (editModal) {
+          editModal.onclick = (ev) => {
+            if (ev.target === editModal) closeEditModal();
+          };
+        }
+
+        const saveMetaBtn = document.getElementById("btn-meta-save");
+        if (saveMetaBtn) saveMetaBtn.onclick = async () => {
           const stEl = document.getElementById("meta-edit-status");
-          const payload = { domain: d.domain, qid: d.qid };
+          if (state.serverOutdated) {
+            if (stEl) stEl.textContent = "Server outdated - restart PaperReckoner before saving.";
+            return;
+          }
+          const fd = new FormData();
+          fd.append("domain", d.domain);
+          fd.append("qid", d.qid);
           if (!sch.skip_syllabus) {
             const pCode = parsePrimCode(document.getElementById("meta-edit-prim")?.value);
-            payload.primary_syllabus = pCode;
-            payload.secondary_syllabus = secVals.filter((x) => x !== pCode);
+            fd.append("primary_syllabus", pCode);
+            fd.append("secondary_syllabus_json", JSON.stringify(secVals.filter((x) => x !== pCode)));
           }
           if (sch.format_type !== "structured") {
-            payload.answer = document.getElementById("meta-edit-ans")?.value || "";
+            fd.append("answer", document.getElementById("meta-edit-ans")?.value || "");
           }
           if (sch.supports_out_of_spec) {
-            payload.out_of_spec = Boolean(document.getElementById("meta-edit-oos")?.checked);
+            fd.append("out_of_spec", document.getElementById("meta-edit-oos")?.checked ? "true" : "false");
+          }
+          if (isPureMarkdown) {
+            const srcInput = document.getElementById("meta-edit-source");
+            const topInput = document.getElementById("meta-edit-topic");
+            const bodyInput = document.getElementById("meta-edit-body");
+            const msInput = document.getElementById("meta-edit-ms");
+            if (srcInput) fd.append("source", srcInput.value);
+            if (topInput) fd.append("topic", topInput.value);
+            if (bodyInput) fd.append("body_md", _formatMetaBodyIfNeeded(bodyInput.value));
+            if (msInput) fd.append("ms_md", msInput.value);
+            fd.append("removed_q_images_json", JSON.stringify(metaQRemoved));
+            fd.append("removed_er_images_json", JSON.stringify(metaErRemoved));
+            fd.append("q_image_tokens_json", JSON.stringify(metaQPending.map((e) => e.token || "")));
+            fd.append("er_image_tokens_json", JSON.stringify(metaErPending.map((e) => e.token || "")));
+            metaQPending.forEach((entry) => fd.append("q_images", entry.file));
+            metaErPending.forEach((entry) => fd.append("er_images", entry.file));
+          }
+          const erInput = document.getElementById("meta-edit-er");
+          if (erInput) {
+            const rawEr = erInput.value;
+            fd.append("er_md", rawEr.trim() ? _formatErWithTemplate(rawEr) : "");
           }
 
           if (stEl) stEl.textContent = "Saving...";
           const pr = await fetch("/api/question_meta", {
             method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
+            body: fd,
           });
           const pdata = await pr.json().catch(() => ({}));
           if (!pr.ok) {
             if (stEl) stEl.textContent = `Error: ${pdata.detail || pr.status}`;
             return;
           }
+          if (!pdata.image_protocol || Number(pdata.image_protocol) < 2) {
+            state.serverOutdated = true;
+            const rsEl = document.getElementById("rescan-status");
+            if (rsEl) rsEl.textContent = "Server outdated - restart PaperReckoner";
+          } else if (Array.isArray(pdata.unresolved_tokens) && pdata.unresolved_tokens.length) {
+            const rsEl = document.getElementById("rescan-status");
+            if (rsEl) rsEl.textContent = `${pdata.unresolved_tokens.length} image placeholder(s) could not be resolved and were removed`;
+          }
+          _revokeMetaPending();
 
           state.cart.forEach((c) => {
             if (c.id === d.qid && (c.domain || state.domain) === d.domain) {
@@ -3454,10 +4445,11 @@
           if (state.activeTab === "saved") loadSavedBank();
           else if (state.activeTab === "pain") loadPainField();
 
+          if (editModal) editModal.classList.add("hidden");
           await openQuestionDetail(d.qid, d.domain);
-        });
+        };
 
-        metaEditor.classList.remove("hidden");
+        if (editModal) editModal.classList.remove("hidden");
       };
     }
 
@@ -3505,14 +4497,16 @@
         ? `<div class="detail-section-title" style="margin-top:10px;">${d.er_label || "Examiner's Report"}</div><img class="detail-img" src="${d.er_img_url}" alt="Examiner Report">`
         : "") +
       (d.has_er && d.er_text
-        ? `<div class="detail-section-title" style="margin-top:10px;">${d.er_img_url ? "Examiner's Report (Text)" : (d.er_label || "Examiner's Report")}</div><div class="md-note er-md-body" id="detail-er-md-slot"></div>`
+        ? `<div class="detail-section-title" style="margin-top:10px;">${d.er_img_url ? "Examiner's Report (Text)" : (d.er_label || "Examiner's Report")}</div><div class="md-note md-er er-md-body" id="detail-er-md-slot"></div>`
         : "");
     if (d.format_type === "structured") {
       ansHtml =
         `<div class="detail-section"><div class="detail-section-title">Official Mark Scheme &amp; Examiner's Report</div>` +
         (d.has_ms && d.ms_img_url
           ? `<div style="margin-bottom:10px;"><img class="detail-img" src="${d.ms_img_url}" alt="Mark Scheme"></div>`
-          : `<p class="muted">No Mark Scheme image available.</p>`) +
+          : (d.ms_text
+              ? `<div class="md-note detail-ms-md" id="detail-ms-md-slot"></div>`
+              : `<p class="muted">No Mark Scheme available.</p>`)) +
         erSectionInner +
         `</div>`;
     } else {
@@ -3548,7 +4542,7 @@
         : "") +
       (d.part ? `<div class="subpart-lbl">Part (${escapeHtmlText(d.part)})</div>` : "") +
       (!d.has_q_crop && d.body_md
-        ? `<div class="md-note detail-qmd" id="detail-qmd-slot"></div>`
+        ? `<div class="md-note md-stem detail-qmd" id="detail-qmd-slot"></div>`
         : `<img class="detail-img" src="${d.q_img_url}" alt="${d.qid}">`);
 
     bodyEl.innerHTML =
@@ -3576,6 +4570,10 @@
     if (erMdSlot && d.er_text) {
       erMdSlot.innerHTML = detailMdFn(d.er_text, d.domain);
     }
+    const msMdSlot = document.getElementById("detail-ms-md-slot");
+    if (msMdSlot && d.ms_text) {
+      msMdSlot.innerHTML = detailMdFn(d.ms_text, d.domain);
+    }
     const noteSlot = document.getElementById("detail-note-slot");
     if (noteSlot) {
       noteSlot.appendChild(
@@ -3584,6 +4582,9 @@
           if (document.getElementById("tab-saved")?.classList.contains("active")) {
             loadSavedBank();
           }
+        }, {
+          img_url: d.has_q_crop ? d.q_img_url : null,
+          snippet: !d.has_q_crop && d.body_md ? _extractPromptSnippet(d.body_md) : "",
         })
       );
     }
@@ -3600,18 +4601,638 @@
   }
 
   document.getElementById("btn-detail-close")?.addEventListener("click", () => {
+    const editModal = document.getElementById("edit-question-modal");
+    if (editModal) editModal.classList.add("hidden");
+    const ed = document.getElementById("detail-meta-editor");
+    if (ed) ed.innerHTML = "";
     document.getElementById("question-detail-modal")?.classList.add("hidden");
   });
 
   // === Minimal + Add Question Modal (markdown-mode domains) ===
-  let addQFiles = [];
-  let addQErFiles = [];
+  let addQFiles = [];   // [{ file, url, token }]
+  let addQErFiles = []; // [{ file, url, token }]
+
+  function _makePendingToken() {
+    return `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function _insertAtCursor(ta, snippet) {
+    if (!ta || !snippet) return;
+    const val = String(ta.value || "");
+    const start = Number.isInteger(ta.selectionStart) ? ta.selectionStart : val.length;
+    const end = Number.isInteger(ta.selectionEnd) ? ta.selectionEnd : start;
+    const before = val.slice(0, start);
+    const after = val.slice(end);
+    const pre = before.length && !before.endsWith("\n") ? "\n\n" : (before.length && !before.endsWith("\n\n") ? "\n" : "");
+    const post = after.length && !after.startsWith("\n") ? "\n\n" : "";
+    const inserted = `${pre}${snippet}${post}`;
+    ta.value = before + inserted + after;
+    const pos = before.length + inserted.length;
+    try { ta.setSelectionRange(pos, pos); } catch (_) {}
+  }
+
+  function _removeImageTokenFromText(ta, targetRef) {
+    if (!ta || !targetRef) return;
+    const escaped = String(targetRef).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`!\\[[^\\]]*\\]\\(${escaped}\\)\\s*`, "g");
+    ta.value = String(ta.value || "")
+      .replace(re, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+
+  function _resolvePendingImagesInText(rawText, pendingList) {
+    let out = String(rawText || "");
+    (pendingList || []).forEach((entry) => {
+      if (!entry || !entry.token || !entry.url) return;
+      const escaped = `pending:${entry.token}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(`(!\\[[^\\]]*\\]\\()${escaped}(\\))`, "g"), `$1${entry.url}$2`);
+    });
+    return out;
+  }
+
+  function _getOrphanPendingImages(rawText, pendingList) {
+    const s = String(rawText || "");
+    return (pendingList || []).filter((entry) => entry && entry.token && !s.includes(`pending:${entry.token}`));
+  }
+
+  function _applyPromptTemplateToText(rawText, variant) {
+    const text = String(rawText || "").replace(/\r\r\n/g, "\n").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+    if (!text || !variant) return text;
+    // Already formatted with a markdown blockquote box + timing header: leave untouched
+    if (/^\s*>/m.test(text) && (!variant.header || text.includes(variant.header))) {
+      return text.replace(/\n{3,}/g, "\n\n").replace(/(^>.*)(?:\n[ \t]*\n)+(?=>)/gm, "$1\n");
+    }
+
+    // Tokenize line-by-line preserving exact relative order of text and Markdown image links.
+    const imgRe = /!\[[^\]]*\]\([^)]+\)/g;
+    const tokens = []; // { type: "img"|"blank"|"header"|"intro"|"footer"|"word_count"|"prompt", text }
+    for (const rawLn of text.split("\n")) {
+      if (!rawLn.trim()) {
+        tokens.push({ type: "blank", text: "" });
+        continue;
+      }
+      let lastIdx = 0;
+      let m;
+      imgRe.lastIndex = 0;
+      let hasImg = false;
+      while ((m = imgRe.exec(rawLn)) !== null) {
+        hasImg = true;
+        const pre = rawLn.slice(lastIdx, m.index).trim();
+        if (pre) tokens.push({ type: "raw", text: pre });
+        tokens.push({ type: "img", text: m[0].trim() });
+        lastIdx = m.index + m[0].length;
+      }
+      const post = rawLn.slice(lastIdx).trim();
+      if (post) tokens.push({ type: "raw", text: post });
+      else if (!hasImg) tokens.push({ type: "blank", text: "" });
+    }
+
+    // Classify raw text tokens
+    for (const tok of tokens) {
+      if (tok.type !== "raw") continue;
+      const t = tok.text.trim();
+      if (/^question[:.]?$/i.test(t)) {
+        tok.type = "strip";
+      } else if (/^you should spend about\s+\d+\s+minutes? on this task\.?$/i.test(t)) {
+        tok.type = "header";
+      } else if (/^write about the following topic[:.]?$/i.test(t)) {
+        tok.type = "intro";
+      } else if (/^give reasons for your answer and include any relevant examples from (your own|your) knowledge or experience\.?$/i.test(t)) {
+        tok.type = "footer";
+      } else if (/^write at least\s+\d+\s+words\.?$/i.test(t)) {
+        tok.type = "word_count";
+      } else {
+        tok.type = "prompt";
+      }
+    }
+
+    const activeTokens = tokens.filter((t) => t.type !== "strip");
+    const firstPromptIdx = activeTokens.findIndex((t) => t.type === "prompt");
+    let lastPromptIdx = -1;
+    for (let i = activeTokens.length - 1; i >= 0; i--) {
+      if (activeTokens[i].type === "prompt") {
+        lastPromptIdx = i;
+        break;
+      }
+    }
+
+    if (firstPromptIdx === -1) {
+      const imgs = activeTokens.filter((t) => t.type === "img").map((t) => t.text);
+      return imgs.length ? imgs.join("\n\n") : text;
+    }
+
+    const firstHeaderOrIntro = activeTokens.findIndex((t) => t.type === "header" || t.type === "intro");
+    let lastFooterOrWc = -1;
+    for (let i = activeTokens.length - 1; i >= 0; i--) {
+      if (activeTokens[i].type === "footer" || activeTokens[i].type === "word_count") {
+        lastFooterOrWc = i;
+        break;
+      }
+    }
+
+    const beforeAll = [];
+    const betweenHeaderAndBox = [];
+    const betweenBoxAndFooter = [];
+    const afterAll = [];
+
+    for (let i = 0; i < activeTokens.length; i++) {
+      const tok = activeTokens[i];
+      if (tok.type !== "img") continue;
+      if (i < firstPromptIdx) {
+        if (firstHeaderOrIntro !== -1 && i > firstHeaderOrIntro) {
+          betweenHeaderAndBox.push(tok.text);
+        } else {
+          beforeAll.push(tok.text);
+        }
+      } else if (i > lastPromptIdx) {
+        if (lastFooterOrWc !== -1 && i > lastFooterOrWc) {
+          afterAll.push(tok.text);
+        } else {
+          betweenBoxAndFooter.push(tok.text);
+        }
+      }
+    }
+
+    // Build prompt chunks strictly between firstPromptIdx..lastPromptIdx, keeping any inline images outside blockquote syntax.
+    const promptSegments = []; // { kind: "box", paras: string[] } | { kind: "img", text: string }
+    let curParas = [];
+    let curLines = [];
+    const flushLines = () => {
+      if (curLines.length) {
+        curParas.push(curLines.join(" ").trim());
+        curLines = [];
+      }
+    };
+    const flushBox = () => {
+      flushLines();
+      if (curParas.length) {
+        promptSegments.push({ kind: "box", paras: curParas.slice() });
+        curParas = [];
+      }
+    };
+    for (let i = firstPromptIdx; i <= lastPromptIdx; i++) {
+      const tok = activeTokens[i];
+      if (tok.type === "prompt") {
+        curLines.push(tok.text);
+      } else if (tok.type === "blank") {
+        flushLines();
+      } else if (tok.type === "img") {
+        flushBox();
+        promptSegments.push({ kind: "img", text: tok.text });
+      }
+    }
+    flushBox();
+
+    const blocks = [];
+    if (beforeAll.length) blocks.push(beforeAll.join("\n\n"));
+    if (variant.header) blocks.push(String(variant.header).trim());
+    if (variant.intro) blocks.push(String(variant.intro).trim());
+    if (betweenHeaderAndBox.length) blocks.push(betweenHeaderAndBox.join("\n\n"));
+
+    for (const seg of promptSegments) {
+      if (seg.kind === "img") {
+        blocks.push(seg.text);
+      } else {
+        const core = variant.box_prompt
+          ? seg.paras
+              .map((p) => {
+                const inner = p.replace(/^\*{3}([\s\S]*?)\*{3}$/, "$1").trim();
+                return `> ***${inner}***`;
+              })
+              .join("\n>\n")
+          : seg.paras.join("\n\n");
+        blocks.push(core);
+      }
+    }
+
+    if (betweenBoxAndFooter.length) blocks.push(betweenBoxAndFooter.join("\n\n"));
+    if (variant.footer) blocks.push(String(variant.footer).trim());
+    if (variant.word_count) blocks.push(String(variant.word_count).trim());
+    if (afterAll.length) blocks.push(afterAll.join("\n\n"));
+    return blocks.join("\n\n");
+  }
+
+  function _extractPastedImageFiles(pasteEvent) {
+    const out = [];
+    const items = (pasteEvent && pasteEvent.clipboardData && pasteEvent.clipboardData.items) || [];
+    for (const it of items) {
+      if (it.kind === "file" && it.type.startsWith("image/")) {
+        const blob = it.getAsFile();
+        if (blob) {
+          const ext = (blob.type.split("/")[1] || "png").replace("jpeg", "jpg");
+          out.push(new File([blob], `pasted_${Date.now()}_${out.length + 1}.${ext}`, { type: blob.type }));
+        }
+      }
+    }
+    return out;
+  }
+
+  function _renderAttachStrip(stripEl, existingItems, pendingItems, onRemoveExisting, onRemovePending) {
+    if (!stripEl) return;
+    stripEl.innerHTML = "";
+    (existingItems || []).forEach((it, idx) => {
+      const card = document.createElement("div");
+      card.className = "img-attach-card";
+      const img = document.createElement("img");
+      img.className = "img-attach-thumb";
+      img.src = it.url;
+      img.alt = it.name || "image";
+      const nm = document.createElement("div");
+      nm.className = "img-attach-name";
+      nm.textContent = it.name || "image";
+      nm.title = it.name || "";
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "img-attach-rm";
+      rm.textContent = "x";
+      rm.title = "Remove image";
+      rm.setAttribute("aria-label", "Remove image");
+      rm.onclick = () => onRemoveExisting(idx);
+      card.append(img, nm, rm);
+      stripEl.appendChild(card);
+    });
+    (pendingItems || []).forEach((entry, idx) => {
+      const card = document.createElement("div");
+      card.className = "img-attach-card";
+      const img = document.createElement("img");
+      img.className = "img-attach-thumb";
+      img.src = entry.url;
+      img.alt = entry.file?.name || "image";
+      const nm = document.createElement("div");
+      nm.className = "img-attach-name";
+      nm.textContent = entry.file?.name || "pasted.png";
+      nm.title = entry.file?.name || "pasted.png";
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "img-attach-rm";
+      rm.textContent = "x";
+      rm.title = "Remove image";
+      rm.setAttribute("aria-label", "Remove image");
+      rm.onclick = () => onRemovePending(idx);
+      card.append(img, nm, rm);
+      stripEl.appendChild(card);
+    });
+  }
+
+  function _clearAddQFiles() {
+    addQFiles.forEach((e) => { try { URL.revokeObjectURL(e.url); } catch (_) {} });
+    addQErFiles.forEach((e) => { try { URL.revokeObjectURL(e.url); } catch (_) {} });
+    addQFiles = [];
+    addQErFiles = [];
+    _updateAddQFileStatus();
+  }
+
+  function _buildSourceDatalist(dlEl, profile) {
+    if (!dlEl) return;
+    dlEl.innerHTML = "";
+    const sf = profile && profile.source_filter;
+    const seen = new Set();
+    if (sf && Array.isArray(sf.all_options) && sf.all_options.length) {
+      sf.all_options.forEach((opt) => {
+        const val = String(opt.value || "").trim();
+        if (!val || seen.has(val)) return;
+        seen.add(val);
+        const o = document.createElement("option");
+        o.value = val;
+        if (opt.label && opt.label !== val) o.label = opt.label;
+        dlEl.appendChild(o);
+      });
+    }
+    ((profile && profile.sorted_sources) || []).forEach((s) => {
+      const val = String(s || "").trim();
+      if (!val || seen.has(val)) return;
+      seen.add(val);
+      const opt = document.createElement("option");
+      opt.value = val;
+      dlEl.appendChild(opt);
+    });
+  }
+
+  function _inferSourceFromQid(qid, profile) {
+    const s = String(qid || "").trim().toLowerCase();
+    const rules = profile && profile.source_filter && Array.isArray(profile.source_filter.infer_from_qid)
+      ? profile.source_filter.infer_from_qid
+      : [];
+    if (!s || !rules.length) return "";
+    for (const r of rules) {
+      if (!r || !r.regex) continue;
+      try {
+        const m = s.match(new RegExp(r.regex, "i"));
+        if (m) {
+          if (r.template) {
+            return String(r.template).replace(/\{(\d+)\}/g, (_, idx) => m[Number(idx)] || "").toLowerCase();
+          }
+          if (r.value) return String(r.value).toLowerCase();
+        }
+      } catch (_) {}
+    }
+    return "";
+  }
 
   function _updateAddQFileStatus() {
-    const qs = document.getElementById("add-q-img-status");
-    const es = document.getElementById("add-q-er-img-status");
-    if (qs) qs.textContent = addQFiles.length ? `${addQFiles.length} image(s): ${addQFiles.map((f) => f.name || "pasted.png").join(", ")}` : "";
-    if (es) es.textContent = addQErFiles.length ? `${addQErFiles.length} ER image(s): ${addQErFiles.map((f) => f.name || "er.png").join(", ")}` : "";
+    _renderAttachStrip(
+      document.getElementById("add-q-img-strip"),
+      [],
+      addQFiles,
+      () => {},
+      (idx) => {
+        const [rem] = addQFiles.splice(idx, 1);
+        if (rem) {
+          if (rem.token) _removeImageTokenFromText(document.getElementById("add-q-body"), `pending:${rem.token}`);
+          if (rem.url) { try { URL.revokeObjectURL(rem.url); } catch (_) {} }
+        }
+        _updateAddQFileStatus();
+      }
+    );
+    _renderAttachStrip(
+      document.getElementById("add-q-er-img-strip"),
+      [],
+      addQErFiles,
+      () => {},
+      (idx) => {
+        const [rem] = addQErFiles.splice(idx, 1);
+        if (rem) {
+          if (rem.token) _removeImageTokenFromText(document.getElementById("add-q-er"), `pending:${rem.token}`);
+          if (rem.url) { try { URL.revokeObjectURL(rem.url); } catch (_) {} }
+        }
+        _updateAddQFileStatus();
+      }
+    );
+    if (!document.getElementById("add-q-preview")?.classList.contains("hidden")) _setAddQPreviewMode(true);
+    if (!document.getElementById("add-q-er-preview")?.classList.contains("hidden")) _setAddQErPreviewMode(true);
+  }
+
+  function _inferSyllabusFromFacets(facetsObj) {
+    const profile = (state.domainMeta[state.domain] || {}).profile || {};
+    const sylSel = document.getElementById("add-q-syllabus");
+    if (!sylSel) return "";
+
+    // 1. Explicit declarative mapping from DOMAIN.md
+    const sm = profile.syllabus_map;
+    if (sm && typeof sm === "object" && sm.map && typeof sm.map === "object") {
+      const fk = String(sm.facet_key || "question_type").trim();
+      const val = String((facetsObj && facetsObj[fk]) || "").trim();
+      if (val) {
+        const direct = sm.map[val];
+        if (direct && Array.from(sylSel.options).some((o) => o.value === String(direct))) {
+          return String(direct);
+        }
+        const lowerVal = val.toLowerCase();
+        const foundKey = Object.keys(sm.map).find((k) => k.toLowerCase() === lowerVal);
+        if (foundKey && Array.from(sylSel.options).some((o) => o.value === String(sm.map[foundKey]))) {
+          return String(sm.map[foundKey]);
+        }
+      }
+    }
+
+    // 2. Generic label-based fallback against syllabus options
+    const candidateVals = Object.values(facetsObj || {})
+      .map((v) => String(v || "").trim().toLowerCase())
+      .filter(Boolean);
+    const opts = Array.from(sylSel.options).filter((o) => o.value);
+    for (const cv of candidateVals) {
+      const tokens = cv.split(/[\/\s_-]+/).filter((t) => t.length >= 3);
+      if (!tokens.length) continue;
+      const matches = opts.filter((o) => {
+        const lbl = o.textContent.toLowerCase();
+        return tokens.every((tok) => lbl.includes(tok));
+      });
+      if (matches.length === 1) return matches[0].value;
+    }
+    return "";
+  }
+
+  function _syncAddQSyllabusFromFacets(force = true) {
+    const sylSel = document.getElementById("add-q-syllabus");
+    if (!sylSel) return;
+    if (!force && sylSel.value) return;
+    const facetsObj = {};
+    document.querySelectorAll("#add-q-facets [data-facet-key]").forEach((el) => {
+      const v = (el.value || "").trim();
+      if (v) facetsObj[el.dataset.facetKey] = v;
+    });
+    const matched = _inferSyllabusFromFacets(facetsObj);
+    if (matched) sylSel.value = matched;
+  }
+
+  function _isSyllabusPrimaryMode(profile) {
+    const sm = profile && profile.syllabus_map;
+    return Boolean(
+      sm &&
+      sm.mode === "syllabus_primary" &&
+      sm.reverse_facets &&
+      typeof sm.reverse_facets === "object" &&
+      Object.keys(sm.reverse_facets).length
+    );
+  }
+
+  function _deriveFacetsFromSyllabus(code, profile) {
+    if (!code || !_isSyllabusPrimaryMode(profile)) return {};
+    const entry = profile.syllabus_map.reverse_facets[String(code).trim()];
+    return entry && typeof entry === "object" ? { ...entry } : {};
+  }
+
+  function _getActivePromptTemplate() {
+    const profile = (state.domainMeta[state.domain] || {}).profile || {};
+    const pt = profile.prompt_templates;
+    if (!pt || typeof pt !== "object" || !pt.variants || typeof pt.variants !== "object") return null;
+    const fKey = String(pt.facet_key || "").trim();
+    const sylVal = String(document.getElementById("add-q-syllabus")?.value || "").trim();
+    let variantKey = "";
+    if (_isSyllabusPrimaryMode(profile) && sylVal) {
+      const derived = _deriveFacetsFromSyllabus(sylVal, profile);
+      variantKey = fKey ? String(derived[fKey] || "").trim() : "";
+    }
+    if (!variantKey && fKey) {
+      const fEl = document.querySelector(`#add-q-facets [data-facet-key="${CSS.escape(fKey)}"]`);
+      variantKey = fEl ? String(fEl.value || "").trim() : "";
+    }
+    // Generic fallback when Syllabus Code is "(None)" or doesn't map directly to a variant key
+    if (!variantKey || !pt.variants[variantKey]) {
+      const vKeys = Object.keys(pt.variants);
+      if (sylVal && vKeys.length) {
+        const major = sylVal.split(".")[0];
+        const byMajor = vKeys.find((k) => k.endsWith(` ${major}`) || k === major);
+        if (byMajor) variantKey = byMajor;
+      }
+      if ((!variantKey || !pt.variants[variantKey]) && pt.default_variant && pt.variants[pt.default_variant]) {
+        variantKey = pt.default_variant;
+      }
+      if ((!variantKey || !pt.variants[variantKey]) && vKeys.length) {
+        // Prefer a variant with an intro (e.g. essay/Task 2) or the last variant, otherwise first
+        variantKey = vKeys.find((k) => pt.variants[k] && pt.variants[k].intro) || vKeys[0];
+      }
+    }
+    const variant = (variantKey && pt.variants[variantKey]) || null;
+    return variant ? { pt, variantKey, variant } : null;
+  }
+
+  function _formatPromptWithTemplate(rawText) {
+    const text = String(rawText || "").replace(/\r\r\n/g, "\n").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+    if (!text) return "";
+    const tplToggle = document.getElementById("add-q-use-template");
+    if (!tplToggle || !tplToggle.checked) return text;
+    const active = _getActivePromptTemplate();
+    if (!active) return text;
+    return _applyPromptTemplateToText(text, active.variant);
+  }
+
+  function _formatErWithTemplate(rawText) {
+    const text = String(rawText || "").replace(/\r\r\n/g, "\n").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+    if (!text) return "";
+    const tplToggle = document.getElementById("add-q-use-template");
+    const profile = (state.domainMeta[state.domain] || {}).profile || {};
+    const hasTplCfg = Boolean(profile.prompt_templates && profile.prompt_templates.variants);
+    if (!hasTplCfg && (!tplToggle || !tplToggle.checked)) return text;
+    if (tplToggle && !tplToggle.checked) return text;
+    // Already structured Markdown: leave untouched (no double-wrapping)
+    if (/^\s*#{3,4}\s+/m.test(text) || /^\s*>/m.test(text)) {
+      return text;
+    }
+
+    const blocks = text.split(/\n\s*\n+/).map((b) => b.trim()).filter(Boolean);
+    const out = [];
+    let stateMode = "idle"; // "essay" | "comment" | "idle"
+    let essayParas = [];
+
+    const flushEssay = () => {
+      if (essayParas.length) {
+        out.push(essayParas.map((p) => `> ${p.replace(/\n+/g, " ").trim()}`).join("\n>\n"));
+        essayParas = [];
+      }
+    };
+
+    for (const blk of blocks) {
+      const bandRe = /^(?:this is an answer written by a candidate who achieved a\s+(band\s+\d+(?:\.\d+)?)\s+score\.?|(band\s+\d+(?:\.\d+)?)|model answer[:.]?)$/i;
+      const commentRe = /^(?:here is the examiner['\u2019]s comment:?|examiner['\u2019]?s?\s+comment:?)\s*([\s\S]*)$/i;
+      const mBand = blk.match(bandRe);
+      if (mBand) {
+        flushEssay();
+        const score = (mBand[1] || mBand[2] || "").replace(/\s+/g, " ").trim();
+        const scoreTitle = score ? score.replace(/^band/i, "Band") : "";
+        out.push(scoreTitle ? `#### Candidate Response — ${scoreTitle}` : "#### Candidate Response");
+        stateMode = "essay";
+        continue;
+      }
+      const mCom = blk.match(commentRe);
+      if (mCom) {
+        flushEssay();
+        out.push("#### Examiner Comment");
+        stateMode = "comment";
+        const rest = (mCom[1] || "").trim();
+        if (rest) {
+          rest.split(/\n\s*\n+/).map((p) => p.replace(/\n+/g, " ").trim()).filter(Boolean).forEach((p) => out.push(p));
+        }
+        continue;
+      }
+      // Single-line embedded comment divider inside a multi-line block
+      const lines = blk.split("\n");
+      const firstLine = lines[0].trim();
+      if (/^(?:here is the examiner['\u2019]s comment:?|examiner['\u2019]?s?\s+comment:?)$/i.test(firstLine)) {
+        flushEssay();
+        out.push("#### Examiner Comment");
+        stateMode = "comment";
+        const rest = lines.slice(1).join(" ").trim();
+        if (rest) out.push(rest);
+        continue;
+      }
+      if (stateMode === "essay") {
+        essayParas.push(blk);
+      } else {
+        out.push(blk.replace(/\n+/g, " ").trim());
+      }
+    }
+    flushEssay();
+    return out.length ? out.join("\n\n") : text;
+  }
+
+  function _setAddQErPreviewMode(isPreview) {
+    const erEl = document.getElementById("add-q-er");
+    const prevEl = document.getElementById("add-q-er-preview");
+    const tabEdit = document.getElementById("add-q-er-tab-edit");
+    const tabPrev = document.getElementById("add-q-er-tab-preview");
+    if (!erEl || !prevEl) return;
+    if (isPreview) {
+      const formatted = _formatErWithTemplate(erEl.value);
+      const resolved = _resolvePendingImagesInText(formatted, addQErFiles);
+      const orphans = _getOrphanPendingImages(formatted, addQErFiles);
+      const mdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || renderSavedNoteMarkdown;
+      let html = resolved
+        ? mdFn(resolved, state.domain)
+        : (orphans.length ? "" : '<span class="muted">No Examiner\'s Report / Comment to preview yet.</span>');
+      if (orphans.length) {
+        html += orphans
+          .map((e) => `<img class="detail-img" src="${e.url}" alt="${escapeHtmlText(e.file?.name || "er")}" style="margin-top:8px;">`)
+          .join("");
+      }
+      prevEl.innerHTML = html;
+      erEl.classList.add("hidden");
+      prevEl.classList.remove("hidden");
+      tabEdit?.classList.remove("active");
+      tabPrev?.classList.add("active");
+    } else {
+      erEl.classList.remove("hidden");
+      prevEl.classList.add("hidden");
+      tabEdit?.classList.add("active");
+      tabPrev?.classList.remove("active");
+    }
+  }
+
+  function _setAddQPreviewMode(isPreview) {
+    const bodyEl = document.getElementById("add-q-body");
+    const prevEl = document.getElementById("add-q-preview");
+    const tabEdit = document.getElementById("add-q-tab-edit");
+    const tabPrev = document.getElementById("add-q-tab-preview");
+    if (!bodyEl || !prevEl) return;
+    if (isPreview) {
+      const formatted = _formatPromptWithTemplate(bodyEl.value);
+      const resolved = _resolvePendingImagesInText(formatted, addQFiles);
+      const orphans = _getOrphanPendingImages(formatted, addQFiles);
+      const mdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || renderSavedNoteMarkdown;
+      let html = resolved
+        ? mdFn(resolved, state.domain)
+        : (orphans.length ? "" : '<span class="muted">Nothing to preview yet.</span>');
+      if (orphans.length) {
+        html += orphans
+          .map((e) => `<img class="md-inline-img" src="${e.url}" alt="${escapeHtmlText(e.file?.name || "figure")}">`)
+          .join("");
+      }
+      prevEl.innerHTML = html;
+      bodyEl.classList.add("hidden");
+      prevEl.classList.remove("hidden");
+      tabEdit?.classList.remove("active");
+      tabPrev?.classList.add("active");
+    } else {
+      bodyEl.classList.remove("hidden");
+      prevEl.classList.add("hidden");
+      tabEdit?.classList.add("active");
+      tabPrev?.classList.remove("active");
+    }
+  }
+
+  async function _refreshDomainsKeepActive() {
+    const res = await fetch("/api/domains");
+    if (!res.ok) return;
+    const data = await res.json();
+    const sel = document.getElementById("domain-select");
+    const activeDom = state.domain;
+    if (sel) sel.innerHTML = "";
+    (data.items || []).forEach((it) => {
+      state.domainMeta[it.id] = it;
+      if (sel) {
+        const opt = document.createElement("option");
+        opt.value = it.id;
+        opt.textContent = it.label || it.id;
+        sel.appendChild(opt);
+      }
+    });
+    if (sel && activeDom && state.domainMeta[activeDom]) {
+      sel.value = activeDom;
+    }
+    try { updateDomainPickerTrigger(); } catch (_) {}
+    try { renderDomainPickerList(""); } catch (_) {}
+    try { syncDomainControls(); } catch (_) {}
   }
 
   function _openAddQuestionModal() {
@@ -3623,60 +5244,109 @@
     if (titleEl) titleEl.textContent = `Add Question — ${profile.display_name || state.domain}`;
 
     // Reset inputs
-    addQFiles = [];
-    addQErFiles = [];
-    _updateAddQFileStatus();
+    _clearAddQFiles();
+    const idEl = document.getElementById("add-q-id");
     const bodyEl = document.getElementById("add-q-body");
     const erEl = document.getElementById("add-q-er");
     const srcEl = document.getElementById("add-q-source");
     const statusEl = document.getElementById("add-q-status");
+    const tplWrap = document.getElementById("add-q-tpl-wrap");
+    const tplChk = document.getElementById("add-q-use-template");
+    if (idEl) idEl.value = "";
     if (bodyEl) bodyEl.value = "";
     if (erEl) erEl.value = "";
-    if (srcEl) srcEl.value = "";
+    if (srcEl) {
+      srcEl.value = "";
+      srcEl.dataset.autoSource = "1";
+    }
     if (statusEl) statusEl.textContent = "";
+    const hasTemplates = Boolean(profile.prompt_templates && profile.prompt_templates.variants);
+    if (tplWrap) tplWrap.classList.toggle("hidden", !hasTemplates);
+    if (tplChk) tplChk.checked = hasTemplates ? profile.prompt_templates.default_enabled !== false : false;
+    _setAddQPreviewMode(false);
+    _setAddQErPreviewMode(false);
 
     // Source datalist
-    const dl = document.getElementById("add-q-source-list");
-    if (dl) {
-      dl.innerHTML = "";
-      (profile.sorted_sources || []).forEach((s) => {
-        const opt = document.createElement("option");
-        opt.value = s;
-        dl.appendChild(opt);
-      });
-    }
+    _buildSourceDatalist(document.getElementById("add-q-source-list"), profile);
 
-    // Syllabus dropdown from state.syllabus or tree
+    // Syllabus dropdown cloned cleanly from #q-syllabus (or state.syllabus fallback)
+    const sylPrimary = _isSyllabusPrimaryMode(profile);
+    const sylLblEl = document.getElementById("add-q-syllabus-lbl");
+    if (sylLblEl) {
+      sylLblEl.textContent = sylPrimary
+        ? String((profile.syllabus_map && profile.syllabus_map.label) || "Syllabus / Type")
+        : "Syllabus Code";
+    }
+    const reverseKeys = sylPrimary
+      ? new Set(Object.keys(profile.syllabus_map.reverse_facets))
+      : null;
     const sylSel = document.getElementById("add-q-syllabus");
     if (sylSel) {
-      sylSel.innerHTML = '<option value="">(None)</option>';
-      const treeTopics = (state.syllabus && Array.isArray(state.syllabus.topics)) ? state.syllabus.topics : [];
-      treeTopics.forEach((t) => {
-        const subs = Array.isArray(t.subtopics) ? t.subtopics : [];
-        if (subs.length) {
-          subs.forEach((sub) => {
-            const o = document.createElement("option");
-            o.value = String(sub.id);
-            o.textContent = `${sub.id} — ${sub.title || sub.id}`;
-            sylSel.appendChild(o);
-          });
-        } else if (t.id) {
+      sylSel.innerHTML = sylPrimary ? "" : '<option value="">(None)</option>';
+      const mainSyl = document.getElementById("q-syllabus");
+      if (mainSyl && mainSyl.options.length > 1) {
+        Array.from(mainSyl.options).forEach((srcOpt) => {
+          const v = String(srcOpt.value || "").trim();
+          if (!v || v === "__unclassified__" || v.startsWith("__")) return;
+          if (reverseKeys && !reverseKeys.has(v)) return;
           const o = document.createElement("option");
-          o.value = String(t.id);
-          o.textContent = `${t.id} — ${t.title || t.id}`;
+          o.value = v;
+          o.textContent = String(srcOpt.textContent || v).replace(/\s*\(\d+\)\s*$/, "").trim();
           sylSel.appendChild(o);
+        });
+      } else {
+        const treeTopics = (state.syllabus && Array.isArray(state.syllabus.topics)) ? state.syllabus.topics : [];
+        treeTopics.forEach((t) => {
+          const subs = Array.isArray(t.subtopics) ? t.subtopics : [];
+          if (subs.length) {
+            subs.forEach((sub) => {
+              const sv = String(sub.id);
+              if (reverseKeys && !reverseKeys.has(sv)) return;
+              const o = document.createElement("option");
+              o.value = sv;
+              o.textContent = `${sv} — ${sub.title || sv}`;
+              sylSel.appendChild(o);
+            });
+          } else if (t.id) {
+            const tv = String(t.id);
+            if (reverseKeys && !reverseKeys.has(tv)) return;
+            const o = document.createElement("option");
+            o.value = tv;
+            o.textContent = `${tv} — ${t.title || tv}`;
+            sylSel.appendChild(o);
+          }
+        });
+      }
+      if (sylPrimary && sylSel.options.length === 0 && reverseKeys) {
+        Array.from(reverseKeys).forEach((code) => {
+          const o = document.createElement("option");
+          o.value = code;
+          const rf = profile.syllabus_map.reverse_facets[code] || {};
+          o.textContent = `${code} ${rf.question_type || ""}`.trim();
+          sylSel.appendChild(o);
+        });
+      }
+    }
+
+    // Dynamic facet inputs (hide any facet keys derived automatically in syllabus_primary mode)
+    const derivedFacetKeys = new Set();
+    if (sylPrimary) {
+      Object.values(profile.syllabus_map.reverse_facets).forEach((obj) => {
+        if (obj && typeof obj === "object") {
+          Object.keys(obj).forEach((k) => derivedFacetKeys.add(k));
         }
       });
     }
-
-    // Dynamic facet inputs
     const fWrap = document.getElementById("add-q-facets");
     if (fWrap) {
       fWrap.innerHTML = "";
       const facets = Array.isArray(profile.facets) ? profile.facets : [];
       facets.forEach((f) => {
+        if (sylPrimary && derivedFacetKeys.has(f.key)) return;
         const lbl = document.createElement("label");
-        lbl.textContent = f.label || f.key;
+        lbl.textContent = sylPrimary && f.placement === "more"
+          ? `${f.label || f.key} (optional)`
+          : (f.label || f.key);
         const explicitOrder = (f.sort && typeof f.sort === "object" && Array.isArray(f.sort.order)) ? f.sort.order : [];
         const options = Array.from(new Set([...explicitOrder, ...(Array.isArray(f.values) ? f.values : [])]));
         if (options.length && f.placement === "primary") {
@@ -3711,49 +5381,119 @@
         fWrap.appendChild(lbl);
       });
     }
+    const hasSylMap = Boolean(
+      profile.syllabus_map &&
+      profile.syllabus_map.map &&
+      typeof profile.syllabus_map.map === "object" &&
+      Object.keys(profile.syllabus_map.map).length
+    );
+    document.getElementById("add-q-syllabus-wrap")?.classList.toggle("hidden", !sylPrimary && hasSylMap);
+    if (!sylPrimary) {
+      _syncAddQSyllabusFromFacets(true);
+    }
     modal.classList.remove("hidden");
   }
 
   function _closeAddQuestionModal() {
+    _clearAddQFiles();
+    _setAddQPreviewMode(false);
+    _setAddQErPreviewMode(false);
     document.getElementById("add-question-modal")?.classList.add("hidden");
   }
 
   document.getElementById("btn-add-question")?.addEventListener("click", _openAddQuestionModal);
   document.getElementById("btn-add-q-close")?.addEventListener("click", _closeAddQuestionModal);
   document.getElementById("btn-add-q-cancel")?.addEventListener("click", _closeAddQuestionModal);
+  document.getElementById("add-q-source")?.addEventListener("input", (e) => {
+    const el = e.target;
+    if (el) el.dataset.autoSource = el.value.trim() ? "0" : "1";
+  });
+  document.getElementById("add-q-id")?.addEventListener("input", (e) => {
+    const srcEl = document.getElementById("add-q-source");
+    if (!srcEl) return;
+    if (srcEl.value.trim() && srcEl.dataset.autoSource !== "1") return;
+    const prof = (state.domainMeta[state.domain] || {}).profile || {};
+    const inferred = _inferSourceFromQid(e.target?.value || "", prof);
+    if (inferred) {
+      srcEl.value = inferred;
+      srcEl.dataset.autoSource = "1";
+    }
+  });
+  document.getElementById("add-q-tab-edit")?.addEventListener("click", () => _setAddQPreviewMode(false));
+  document.getElementById("add-q-tab-preview")?.addEventListener("click", () => _setAddQPreviewMode(true));
+  document.getElementById("add-q-er-tab-edit")?.addEventListener("click", () => _setAddQErPreviewMode(false));
+  document.getElementById("add-q-er-tab-preview")?.addEventListener("click", () => _setAddQErPreviewMode(true));
+  document.getElementById("add-q-use-template")?.addEventListener("change", () => {
+    if (!document.getElementById("add-q-preview")?.classList.contains("hidden")) _setAddQPreviewMode(true);
+    if (!document.getElementById("add-q-er-preview")?.classList.contains("hidden")) _setAddQErPreviewMode(true);
+  });
+  document.getElementById("add-q-syllabus")?.addEventListener("change", () => {
+    if (!document.getElementById("add-q-preview")?.classList.contains("hidden")) _setAddQPreviewMode(true);
+  });
+  document.getElementById("add-q-facets")?.addEventListener("change", (e) => {
+    const target = e.target;
+    if (target && target.dataset && target.dataset.facetKey) {
+      _syncAddQSyllabusFromFacets(true);
+    }
+    if (!document.getElementById("add-q-preview")?.classList.contains("hidden")) _setAddQPreviewMode(true);
+  });
   document.getElementById("add-question-modal")?.addEventListener("click", (e) => {
     if (e.target.id === "add-question-modal") _closeAddQuestionModal();
   });
   document.getElementById("add-q-img-input")?.addEventListener("change", (e) => {
-    addQFiles = addQFiles.concat(Array.from(e.target.files || []));
+    const ta = document.getElementById("add-q-body");
+    Array.from(e.target.files || []).forEach((file) => {
+      const token = _makePendingToken();
+      addQFiles.push({ file, url: URL.createObjectURL(file), token });
+      _insertAtCursor(ta, `![image](pending:${token})`);
+    });
     e.target.value = "";
     _updateAddQFileStatus();
   });
   document.getElementById("add-q-er-img-input")?.addEventListener("change", (e) => {
-    addQErFiles = addQErFiles.concat(Array.from(e.target.files || []));
+    const ta = document.getElementById("add-q-er");
+    Array.from(e.target.files || []).forEach((file) => {
+      const token = _makePendingToken();
+      addQErFiles.push({ file, url: URL.createObjectURL(file), token });
+      _insertAtCursor(ta, `![image](pending:${token})`);
+    });
     e.target.value = "";
     _updateAddQFileStatus();
   });
   document.getElementById("add-q-body")?.addEventListener("paste", (e) => {
-    const items = (e.clipboardData && e.clipboardData.items) || [];
-    let added = 0;
-    for (const it of items) {
-      if (it.kind === "file" && it.type.startsWith("image/")) {
-        const blob = it.getAsFile();
-        if (blob) {
-          const ext = (blob.type.split("/")[1] || "png").replace("jpeg", "jpg");
-          const named = new File([blob], `pasted_${Date.now()}_${added + 1}.${ext}`, { type: blob.type });
-          addQFiles.push(named);
-          added += 1;
-        }
-      }
+    const pasted = _extractPastedImageFiles(e);
+    if (pasted.length) {
+      e.preventDefault();
+      const ta = document.getElementById("add-q-body");
+      pasted.forEach((file) => {
+        const token = _makePendingToken();
+        addQFiles.push({ file, url: URL.createObjectURL(file), token });
+        _insertAtCursor(ta, `![image](pending:${token})`);
+      });
+      _updateAddQFileStatus();
     }
-    if (added) _updateAddQFileStatus();
+  });
+  document.getElementById("add-q-er")?.addEventListener("paste", (e) => {
+    const pasted = _extractPastedImageFiles(e);
+    if (pasted.length) {
+      e.preventDefault();
+      const ta = document.getElementById("add-q-er");
+      pasted.forEach((file) => {
+        const token = _makePendingToken();
+        addQErFiles.push({ file, url: URL.createObjectURL(file), token });
+        _insertAtCursor(ta, `![image](pending:${token})`);
+      });
+      _updateAddQFileStatus();
+    }
   });
   document.getElementById("add-q-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const statusEl = document.getElementById("add-q-status");
     const saveBtn = document.getElementById("btn-add-q-save");
+    if (state.serverOutdated) {
+      if (statusEl) statusEl.textContent = "Server outdated - restart PaperReckoner before saving.";
+      return;
+    }
     const bodyVal = (document.getElementById("add-q-body")?.value || "").trim();
     const erVal = (document.getElementById("add-q-er")?.value || "").trim();
     if (!bodyVal && !addQFiles.length) {
@@ -3766,13 +5506,37 @@
       if (val) facetsObj[el.dataset.facetKey] = val;
     });
     const fd = new FormData();
+    const customId = (document.getElementById("add-q-id")?.value || "").trim();
+    if (customId) fd.append("id", customId);
+    const formattedBody = _formatPromptWithTemplate(bodyVal);
+    const formattedEr = _formatErWithTemplate(erVal);
+    const profile = (state.domainMeta[state.domain] || {}).profile || {};
+    const sylPrimary = _isSyllabusPrimaryMode(profile);
+    const hasSylMap = Boolean(
+      profile.syllabus_map &&
+      profile.syllabus_map.map &&
+      typeof profile.syllabus_map.map === "object" &&
+      Object.keys(profile.syllabus_map.map).length
+    );
+    let sylVal = "";
+    if (sylPrimary) {
+      sylVal = (document.getElementById("add-q-syllabus")?.value || "").trim();
+      Object.assign(facetsObj, _deriveFacetsFromSyllabus(sylVal, profile));
+    } else {
+      sylVal = hasSylMap ? _inferSyllabusFromFacets(facetsObj) : (document.getElementById("add-q-syllabus")?.value || "").trim();
+      if (!sylVal) {
+        sylVal = _inferSyllabusFromFacets(facetsObj);
+      }
+    }
     fd.append("source", (document.getElementById("add-q-source")?.value || "").trim());
-    fd.append("primary_syllabus", (document.getElementById("add-q-syllabus")?.value || "").trim());
-    fd.append("body_md", bodyVal);
-    fd.append("er_text", erVal);
+    fd.append("primary_syllabus", sylVal);
+    fd.append("body_md", formattedBody);
+    fd.append("er_text", formattedEr);
     fd.append("facets_json", JSON.stringify(facetsObj));
-    addQFiles.forEach((f) => fd.append("q_images", f));
-    addQErFiles.forEach((f) => fd.append("er_images", f));
+    fd.append("q_image_tokens_json", JSON.stringify(addQFiles.map((e) => e.token || "")));
+    fd.append("er_image_tokens_json", JSON.stringify(addQErFiles.map((e) => e.token || "")));
+    addQFiles.forEach((entry) => fd.append("q_images", entry.file));
+    addQErFiles.forEach((entry) => fd.append("er_images", entry.file));
 
     if (saveBtn) saveBtn.disabled = true;
     if (statusEl) statusEl.textContent = "Saving...";
@@ -3786,10 +5550,21 @@
         if (statusEl) statusEl.textContent = data.detail || `Error (${res.status})`;
         return;
       }
-      if (statusEl) statusEl.textContent = `Saved ${data.id}`;
-      await loadDomains();
-      await loadSyllabus();
-      if (typeof runQuery === "function") await runQuery();
+      if (!data.image_protocol || Number(data.image_protocol) < 2) {
+        state.serverOutdated = true;
+        if (statusEl) statusEl.textContent = "Server outdated - restart PaperReckoner";
+        const rsEl = document.getElementById("rescan-status");
+        if (rsEl) rsEl.textContent = "Server outdated - restart PaperReckoner";
+      } else if (Array.isArray(data.unresolved_tokens) && data.unresolved_tokens.length) {
+        if (statusEl) statusEl.textContent = `Saved ${data.id} (${data.unresolved_tokens.length} image placeholder(s) could not be resolved and were removed)`;
+      } else {
+        if (statusEl) statusEl.textContent = `Saved ${data.id}`;
+      }
+      try { await _refreshDomainsKeepActive(); } catch (_) {}
+      try { await loadSyllabus(); } catch (_) {}
+      try {
+        if (typeof runQuery === "function") await runQuery();
+      } catch (_) {}
       setTimeout(() => _closeAddQuestionModal(), 350);
     } catch (err) {
       if (statusEl) statusEl.textContent = `Failed: ${err.message || err}`;
@@ -3806,6 +5581,11 @@
     if (e.key === "Escape") {
       const focusModal = document.getElementById("note-focus-modal");
       if (focusModal && !focusModal.classList.contains("hidden")) {
+        return;
+      }
+      const editModal = document.getElementById("edit-question-modal");
+      if (editModal && !editModal.classList.contains("hidden")) {
+        document.getElementById("btn-edit-q-close")?.click();
         return;
       }
       document.getElementById("offline-sync-modal")?.classList.add("hidden");

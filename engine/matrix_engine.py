@@ -188,9 +188,9 @@ def rebuild_index(domain: str = DEFAULT_DOMAIN) -> dict:
                 "images": images,
                 "crop": crop,
             }
-            for opt_k in ("series", "year", "paper", "q_num", "parent_qid", "part", "section", "marks", "stem_crops", "part_crops", "ms_scope", "crops", "ms_crops", "er_crops", "er_md", "choices_count", "depends_on", "out_of_spec", "also_in", "needs_domain_verify"):
+            for opt_k in ("series", "source", "year", "paper", "q_num", "parent_qid", "part", "section", "marks", "stem_crops", "part_crops", "ms_scope", "crops", "ms_crops", "er_crops", "er_md", "ms_md", "choices_count", "depends_on", "out_of_spec", "also_in", "needs_domain_verify"):
                 if meta.get(opt_k) is not None:
-                    rec[opt_k] = meta[opt_k]
+                    rec[opt_k] = str(meta[opt_k]).strip().lower() if opt_k == "source" else meta[opt_k]
             records.append(rec)
 
             fts_text = ""
@@ -253,11 +253,48 @@ def rebuild_index(domain: str = DEFAULT_DOMAIN) -> dict:
     return index_payload
 
 
+_INDEX_BANK_DIR_CACHE: dict[str, tuple[int, int]] = {}  # domain -> (bank_mtime_ns, bank_md_count)
+
+
 def load_index(domain: str = DEFAULT_DOMAIN) -> dict:
+    import os
+
     paths = get_domain_paths(domain)
-    if not paths["index"].is_file():
-        return rebuild_index(domain)
-    return json.loads(paths["index"].read_text(encoding="utf-8"))
+    idx_path = paths["index"]
+    bank_dir = paths["bank"]
+    if not idx_path.is_file():
+        data = rebuild_index(domain)
+        if bank_dir.is_dir():
+            try:
+                _INDEX_BANK_DIR_CACHE[domain] = (bank_dir.stat().st_mtime_ns, len(data.get("questions", [])))
+            except OSError:
+                pass
+        return data
+
+    data = json.loads(idx_path.read_text(encoding="utf-8"))
+    if bank_dir.is_dir():
+        try:
+            cur_mtime = bank_dir.stat().st_mtime_ns
+            cached = _INDEX_BANK_DIR_CACHE.get(domain)
+            questions = data.get("questions", [])
+            if cached is None or cached[0] != cur_mtime or cached[1] != len(questions):
+                disk_qids = {
+                    e.name[:-3]
+                    for e in os.scandir(bank_dir)
+                    if e.is_file() and e.name.lower().endswith(".md")
+                }
+                idx_qids = {str(q.get("id") or "") for q in questions}
+                if disk_qids != idx_qids:
+                    data = rebuild_index(domain)
+                    try:
+                        import domain_inspector as di
+                        di.inspect_domain(domain, domains_root=PROJECT_ROOT / "domains", write_cache=True)
+                    except Exception:
+                        pass
+                _INDEX_BANK_DIR_CACHE[domain] = (cur_mtime, len(data.get("questions", [])))
+        except OSError:
+            pass
+    return data
 
 
 def update_question_in_index(domain: str, qid: str, updated_meta: dict) -> bool:
@@ -282,6 +319,11 @@ def update_question_in_index(domain: str, qid: str, updated_meta: dict) -> bool:
                 q["manual_verified"] = bool(updated_meta.get("manual_verified"))
             if "manual_verified_at" in updated_meta:
                 q["manual_verified_at"] = updated_meta.get("manual_verified_at")
+            for opt_k in ("er_md", "ms_md", "source", "topic"):
+                if updated_meta.get(opt_k):
+                    q[opt_k] = updated_meta[opt_k]
+                else:
+                    q.pop(opt_k, None)
             found = True
             break
     if found:
@@ -325,7 +367,7 @@ def init_user_state(domain: str = DEFAULT_DOMAIN) -> sqlite3.Connection:
             qid TEXT NOT NULL,
             note TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
-            is_saved INTEGER NOT NULL DEFAULT 1,
+            is_saved INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (domain, qid)
         )
         """
@@ -333,6 +375,9 @@ def init_user_state(domain: str = DEFAULT_DOMAIN) -> sqlite3.Connection:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(bookmarks)").fetchall()}
     if "is_saved" not in cols:
         conn.execute("ALTER TABLE bookmarks ADD COLUMN is_saved INTEGER NOT NULL DEFAULT 1")
+    if "updated_at" not in cols:
+        conn.execute("ALTER TABLE bookmarks ADD COLUMN updated_at TEXT")
+    conn.execute("UPDATE bookmarks SET updated_at = created_at WHERE updated_at IS NULL OR updated_at = ''")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS practice_runs (
@@ -412,18 +457,18 @@ def get_bookmarks(domain: str = DEFAULT_DOMAIN, *, include_unsaved: bool = False
     try:
         if include_unsaved:
             rows = conn.execute(
-                "SELECT qid, note, created_at, is_saved FROM bookmarks WHERE domain = ? ORDER BY created_at DESC, qid ASC",
+                "SELECT qid, note, created_at, is_saved, updated_at FROM bookmarks WHERE domain = ? ORDER BY created_at DESC, qid ASC",
                 (domain,),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT qid, note, created_at, is_saved FROM bookmarks WHERE domain = ? AND is_saved = 1 ORDER BY created_at DESC, qid ASC",
+                "SELECT qid, note, created_at, is_saved, updated_at FROM bookmarks WHERE domain = ? AND is_saved = 1 ORDER BY created_at DESC, qid ASC",
                 (domain,),
             ).fetchall()
     finally:
         conn.close()
     return [
-        {"qid": r[0], "note": r[1], "created_at": r[2], "is_saved": bool(r[3])}
+        {"qid": r[0], "note": r[1], "created_at": r[2], "is_saved": bool(r[3]), "updated_at": r[4] or r[2]}
         for r in rows
     ]
 
@@ -484,16 +529,17 @@ def toggle_bookmark(qid: str, domain: str = DEFAULT_DOMAIN) -> dict:
                 )
             is_saved = False
         elif row is not None:
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
             conn.execute(
-                "UPDATE bookmarks SET is_saved = 1 WHERE domain = ? AND qid = ?",
-                (domain, qid),
+                "UPDATE bookmarks SET is_saved = 1, updated_at = ? WHERE domain = ? AND qid = ?",
+                (now_iso, domain, qid),
             )
             is_saved = True
         else:
             now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
             conn.execute(
-                "INSERT INTO bookmarks (domain, qid, note, created_at, is_saved) VALUES (?, ?, '', ?, 1)",
-                (domain, qid, now_iso),
+                "INSERT INTO bookmarks (domain, qid, note, created_at, updated_at, is_saved) VALUES (?, ?, '', ?, ?, 1)",
+                (domain, qid, now_iso, now_iso),
             )
             is_saved = True
         conn.commit()
@@ -522,8 +568,8 @@ def set_bookmark_note(qid: str, note: str, domain: str = DEFAULT_DOMAIN) -> dict
             else:
                 now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
                 conn.execute(
-                    "INSERT INTO bookmarks (domain, qid, note, created_at, is_saved) VALUES (?, ?, ?, ?, 0)",
-                    (domain, qid, note_clean, now_iso),
+                    "INSERT INTO bookmarks (domain, qid, note, created_at, updated_at, is_saved) VALUES (?, ?, ?, ?, ?, 0)",
+                    (domain, qid, note_clean, now_iso, now_iso),
                 )
                 is_saved = False
         else:
@@ -535,9 +581,10 @@ def set_bookmark_note(qid: str, note: str, domain: str = DEFAULT_DOMAIN) -> dict
                 )
                 is_saved = False
             else:
+                now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
                 conn.execute(
-                    "UPDATE bookmarks SET note = ? WHERE domain = ? AND qid = ?",
-                    (note_clean, domain, qid),
+                    "UPDATE bookmarks SET note = ?, updated_at = ? WHERE domain = ? AND qid = ?",
+                    (note_clean, now_iso, domain, qid),
                 )
                 is_saved = bool(cur_saved)
         conn.commit()
@@ -886,11 +933,113 @@ def aggregate_topic_pain(domain: str = DEFAULT_DOMAIN) -> dict[str, float]:
     return dict(sorted(topic_pain.items(), key=lambda kv: -kv[1]))
 
 
-def get_topic_counts(domain: str = DEFAULT_DOMAIN, series: str | list[str] | None = None) -> dict:
+def _get_question_primary_tag(q: dict) -> str:
+    """Return a question's primary syllabus tag: primary_syllabus if set, else syllabus[0]."""
+    prim = str(q.get("primary_syllabus") or "").strip()
+    if prim:
+        return prim
+    syl = q.get("syllabus") or []
+    if isinstance(syl, list) and syl:
+        return str(syl[0]).strip()
+    if isinstance(syl, str) and syl.strip():
+        return syl.strip()
+    return ""
+
+
+def _tag_matches_prefix(tag: str, code: str) -> bool:
+    """Boundary-safe prefix match: '10.2' matches '10.2' and '10.2.1', not '10.20'."""
+    t = str(tag or "").strip()
+    c = str(code or "").strip()
+    if not t or not c:
+        return False
+    return t == c or t.startswith(c + ".")
+
+
+def _question_matches_topic(q: dict, code: str, primary_only: bool = False) -> bool:
+    """Return True if question q matches syllabus prefix code under primary_only semantics."""
+    if primary_only:
+        return _tag_matches_prefix(_get_question_primary_tag(q), code)
+    prim = str(q.get("primary_syllabus") or "").strip()
+    if prim and _tag_matches_prefix(prim, code):
+        return True
+    syl = q.get("syllabus") or []
+    if isinstance(syl, str):
+        return _tag_matches_prefix(syl, code)
+    return any(_tag_matches_prefix(str(s), code) for s in syl)
+
+
+def get_source_filter_groups(domain: str) -> dict[str, re.Pattern[str]]:
+    """Return {group_value_lower: compiled_regex} from domain_profile.json source_filter.groups."""
+    try:
+        prof_path = get_domain_paths(domain)["cache"] / "domain_profile.json"
+        if not prof_path.is_file():
+            return {}
+        prof = json.loads(prof_path.read_text(encoding="utf-8"))
+        sf = prof.get("source_filter") if isinstance(prof, dict) else None
+        if not isinstance(sf, dict):
+            return {}
+        out: dict[str, re.Pattern[str]] = {}
+        for g in sf.get("groups") or []:
+            if isinstance(g, dict) and g.get("value") and g.get("prefix_regex"):
+                try:
+                    out[str(g["value"]).strip().lower()] = re.compile(str(g["prefix_regex"]).strip(), re.IGNORECASE)
+                except re.error:
+                    pass
+        return out
+    except Exception:
+        return {}
+
+
+def _matches_facets(
+    q: dict,
+    facets: dict[str, list[str]] | None,
+    source_groups: dict[str, re.Pattern[str]] | None = None,
+) -> bool:
+    if not facets:
+        return True
+    for fk, fvals in facets.items():
+        if not fvals:
+            continue
+        raw_v = q.get(fk)
+        if raw_v is None:
+            return False
+        wanted = {str(x).strip().lower() for x in fvals if str(x).strip()}
+        cands = (
+            [str(x).strip().lower() for x in raw_v]
+            if isinstance(raw_v, list)
+            else [str(raw_v).strip().lower()]
+        )
+        matched = False
+        for cv in cands:
+            if cv in wanted:
+                matched = True
+                break
+            if fk == "source" and source_groups:
+                for w in wanted:
+                    pat = source_groups.get(w)
+                    if pat and pat.match(cv):
+                        matched = True
+                        break
+            if matched:
+                break
+        if not matched:
+            return False
+    return True
+
+
+def get_topic_counts(
+    domain: str = DEFAULT_DOMAIN,
+    series: str | list[str] | None = None,
+    primary_only: bool = False,
+    facets: dict[str, list[str]] | None = None,
+) -> dict:
     """Count available questions per syllabus prefix from _cache/index.json."""
     index = load_index(domain)
     all_questions = index.get("questions", [])
     questions = [q for q in all_questions if _matches_series(q, series)] if series else all_questions
+    if facets:
+        sg = get_source_filter_groups(domain) if "source" in facets else None
+        questions = [q for q in questions if _matches_facets(q, facets, source_groups=sg)]
     paths = get_domain_paths(domain)
     syl_path = paths["cache"] / "syllabus_tree.json"
 
@@ -921,14 +1070,11 @@ def get_topic_counts(domain: str = DEFAULT_DOMAIN, series: str | list[str] | Non
 
     counts: dict[str, int] = {}
     for code in sorted(codes):
-        prefix = code + "."
         counts[code] = sum(
-            1
-            for q in questions
-            if any(str(s) == code or str(s).startswith(prefix) for s in (q.get("syllabus") or []))
+            1 for q in questions if _question_matches_topic(q, code, primary_only=primary_only)
         )
 
-    tagged = sum(1 for q in questions if q.get("syllabus"))
+    tagged = sum(1 for q in questions if _get_question_primary_tag(q))
     unclassified = len(questions) - tagged
     return {"total": len(questions), "tagged": tagged, "unclassified": unclassified, "counts": counts}
 

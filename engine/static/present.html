@@ -4,7 +4,16 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>PaperReckoner — Presentation Mode</title>
-  <link rel="stylesheet" href="/static/present.css?v=20261213_2">
+  <script>(function(){try{var t=localStorage.getItem("paper_reckoner_theme");if(t==="dark"||t==="light"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}})();</script>
+  <link rel="stylesheet" href="/static/katex/katex.min.css">
+  <link rel="stylesheet" href="/static/note_focus.css?v=20261225_1">
+  <link rel="stylesheet" href="/static/present.css?v=20261225_1">
+  <link rel="stylesheet" href="/static/theme.css?v=20261225_6">
+  <script src="/static/katex/katex.min.js"></script>
+  <script src="/static/katex/auto-render.min.js"></script>
+  <script src="/static/vendor/marked.min.js"></script>
+  <script src="/static/vendor/purify.min.js"></script>
+  <script src="/static/note_focus.js?v=20261225_7"></script>
 </head>
 <body>
   <header class="pr-topbar">
@@ -17,9 +26,10 @@
       <label class="pr-jump-lbl">Jump:
         <select id="pr-jump"></select>
       </label>
-      <button id="btn-prev" type="button" class="btn-sec">Prev</button>
-      <button id="btn-next" type="button" class="btn-sec">Next</button>
-      <button id="btn-fullscreen" type="button" class="btn-sec">Fullscreen</button>
+      <button id="btn-prev" type="button" class="btn-sec btn-icon-top" title="Previous" aria-label="Previous"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg></button>
+      <button id="btn-next" type="button" class="btn-sec btn-icon-top" title="Next" aria-label="Next"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>
+      <button id="btn-fullscreen" type="button" class="btn-sec btn-icon-top" title="Fullscreen" aria-label="Fullscreen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
+      <button id="btn-theme-toggle" class="btn-theme-toggle top-light" type="button" title="Switch to Dark Mode" aria-label="Switch to Dark Mode" aria-pressed="false"></button>
     </div>
   </header>
 
@@ -35,6 +45,7 @@
 
       <div class="pr-img-wrap">
         <img id="pr-qimg" class="pr-qimg" src="" alt="">
+        <div id="pr-qmd" class="md-note md-stem pr-qmd hidden"></div>
       </div>
 
       <div class="pr-actions-bar">
@@ -54,6 +65,7 @@
     Shortcuts: Left/Right or PgUp/PgDn (Slide) · A–H (Select) · Space (Reveal) · R (Reset) · F (Fullscreen)
   </footer>
 
-  <script src="/static/present.js?v=20261213_2"></script>
+  <script src="/static/theme.js?v=20261222_1"></script>
+  <script src="/static/present.js?v=20261225_3"></script>
 </body>
 </html>

@@ -37,3 +37,6 @@ debug.log
 verify_*.py
 test_locate.py
 tmp_*
+
+# Raw downloaded exam PDFs
+_raw_downloads/

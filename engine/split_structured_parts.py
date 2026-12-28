@@ -17,13 +17,15 @@ import crop_structured as cs
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAINS_DIR = ROOT / "domains"
-STRUCTURED_DOMAINS = ["caie_9702_p2", "caie_9702_p4", "caie_9701_p2", "caie_9701_p4"]
+STRUCTURED_DOMAINS = ["caie_9702_p2", "caie_9702_p4", "caie_9702_p5", "caie_9701_p2", "caie_9701_p4", "caie_9701_p5"]
 
 PILOT_PAPERS = {
     "caie_9702_p2": "9702_s24_qp_22",
     "caie_9702_p4": "9702_s24_qp_42",
+    "caie_9702_p5": "9702_s24_qp_52",
     "caie_9701_p2": "9701_s24_qp_22",
     "caie_9701_p4": "9701_s24_qp_42",
+    "caie_9701_p5": "9701_s24_qp_52",
 }
 
 

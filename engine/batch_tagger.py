@@ -141,9 +141,12 @@ def build_static_system_prompt(schema: dict, syllabus_ref: str, syllabus_name: s
         for d in dims:
             info = schema["dimensions"][d]
             r = info["rubric"]
+            anchor_parts = [f"{k}={r[k]}" for k in ("0", "1", "3", "5") if k in r]
+            if "0" not in r:
+                anchor_parts.insert(0, "0=not involved")
             dim_lines.append(
                 f"- {d} ({info['name']}): {info['description']}\n"
-                f"  0=not involved | 1={r['1']} | 3={r['3']} | 5={r['5']}"
+                f"  " + " | ".join(anchor_parts)
             )
         dom_name = str(schema.get("domain", ""))
         fmt_type = str(schema.get("format_type", "mcq"))
@@ -151,21 +154,63 @@ def build_static_system_prompt(schema: dict, syllabus_ref: str, syllabus_name: s
             exam_tag = "CAIE A Level Economics 9708"
         elif dom_name == "caie_9708_p2":
             exam_tag = "CAIE AS Level Economics 9708"
+        elif dom_name == "caie_9701_p2":
+            exam_tag = "CAIE AS Level Chemistry 9701"
+        elif dom_name == "caie_9701_p3":
+            exam_tag = "CAIE AS Level Chemistry 9701 Paper 3"
+        elif dom_name == "caie_9701_p4":
+            exam_tag = "CAIE A Level Chemistry 9701"
+        elif dom_name == "caie_9701_p5":
+            exam_tag = "CAIE A Level Chemistry 9701 Paper 5"
+        elif dom_name == "caie_9702_p2":
+            exam_tag = "CAIE AS Level Physics 9702"
+        elif dom_name == "caie_9702_p3":
+            exam_tag = "CAIE AS Level Physics 9702 Paper 3"
+        elif dom_name == "caie_9702_p4":
+            exam_tag = "CAIE A Level Physics 9702"
+        elif dom_name == "caie_9702_p5":
+            exam_tag = "CAIE A Level Physics 9702 Paper 5"
         elif dom_name.startswith("caie_"):
             exam_tag = "CAIE IGCSE"
         elif dom_name == "tmua":
             exam_tag = "UAT-UK TMUA"
         else:
             exam_tag = "UAT-UK ESAT"
+        is_p5 = dom_name in ("caie_9701_p5", "caie_9702_p5")
+        is_p3 = dom_name in ("caie_9701_p3", "caie_9702_p3")
         kind_note = (
-            " This is a structured essay question (no A/B/C/D options). Focus on the economic concepts and analytical scope required by the prompt."
-            if fmt_type == "structured"
-            else ""
+            " This is a practical exam question (Planning, Analysis & Evaluation) with no A/B/C/D options. Assign the primary experiment archetype code first (plus any secondary relevant code) and accurate skill format tags."
+            if is_p5
+            else (
+                " This is an AS practical exam question (Advanced Practical Skills — whole experiment / investigation) with no A/B/C/D options. Assign the primary experiment archetype code first (plus any secondary relevant code) and accurate practical skill format tags."
+                if is_p3
+                else (
+                    " This is a structured exam question (no A/B/C/D options). Focus on the economic concepts and analytical scope required by the prompt."
+                    if (fmt_type == "structured" and "9708" in dom_name)
+                    else (
+                        " This is a structured exam question (no A/B/C/D options). Focus on the core scientific concepts, equations, and analytical steps required by the prompt."
+                        if fmt_type == "structured"
+                        else ""
+                    )
+                )
+            )
         )
-        extra_syl_rule = (
-            " (Paper 1 questions use Section 1 MM1-MM8 / M1-M7; Paper 2 questions use Section 2 Arg/Prf/Err and/or Section 1 MM/M as applicable.)"
-            if schema.get("domain") == "tmua"
-            else ""
+        syl_rule = (
+            "1. syllabus: Choose 1 to 3 valid experiment archetype codes STRICTLY from the tree below (primary experiment archetype code first, plus any secondary relevant code). Never invent codes outside the tree."
+            if (is_p5 or is_p3)
+            else (
+                "1. syllabus: Choose 1 to 3 valid codes STRICTLY from the official syllabus tree below (most specific primary outcome first). Never invent codes outside the tree."
+                + (
+                    " (Paper 1 questions use Section 1 MM1-MM8 / M1-M7; Paper 2 questions use Section 2 Arg/Prf/Err and/or Section 1 MM/M as applicable.)"
+                    if schema.get("domain") == "tmua"
+                    else ""
+                )
+            )
+        )
+        tree_hdr = (
+            f"=== EXPERIMENT ARCHETYPE TREE ({subject_label}) ==="
+            if (is_p5 or is_p3)
+            else f"=== OFFICIAL SYLLABUS TREE ({subject_label}) ==="
         )
         return (
             f"You are an expert {exam_tag} ({subject_label}) curriculum and psychometrics tagger.{kind_note}\n"
@@ -173,14 +218,14 @@ def build_static_system_prompt(schema: dict, syllabus_ref: str, syllabus_name: s
             '{"syllabus": ["<code1>", ...], "format": ["<fmt1>", ...], '
             f'"vec": {{{vec_example}}}}}\n\n'
             "Rules:\n"
-            f"1. syllabus: Choose 1 to 3 valid codes STRICTLY from the official syllabus tree below (most specific primary outcome first). Never invent codes outside the tree.{extra_syl_rule}\n"
+            f"{syl_rule}\n"
             f"2. format: 1 to 3 tags from [{fmt_vocab}].\n"
-            f"3. vec: Integer scores 0 to 5 for each of the 6 orthogonal axes ({dims_csv}). Keep axes strictly orthogonal: score 0 when an axis is not involved, and do NOT conflate depth with trap or domain-specific axes.\n\n"
+            f"3. vec: Integer scores 0 to 5 for each of the {len(dims)} orthogonal axes ({dims_csv}). Keep axes strictly orthogonal: score 0 when an axis is not involved, and do NOT conflate depth with trap or domain-specific axes.\n\n"
             "=== FORMAT VOCAB ===\n"
             f"{fmt_vocab}\n\n"
-            "=== 6 ORTHOGONAL DIMENSIONS (INTEGER 0-5) ===\n"
+            f"=== {len(dims)} ORTHOGONAL DIMENSIONS (INTEGER 0-5) ===\n"
             + "\n".join(dim_lines)
-            + f"\n\n=== OFFICIAL SYLLABUS TREE ({subject_label}) ===\n"
+            + f"\n\n{tree_hdr}\n"
             + syllabus_ref
         )
 
@@ -330,25 +375,66 @@ def _extract_segs_text(segs: list, paper_id: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
+def _to_seg_dicts(raw_list: list | None) -> list[dict]:
+    out: list[dict] = []
+    for s in raw_list or []:
+        if isinstance(s, dict) and "page" in s and "rect" in s:
+            out.append(s)
+        elif isinstance(s, (list, tuple)) and len(s) >= 5:
+            out.append({"page": int(s[0]), "rect": [float(s[1]), float(s[2]), float(s[3]), float(s[4])]})
+    return out
+
+
 def extract_crop_text(qid: str, meta: dict) -> str:
-    """Extract native PDF text from YAML crop/q_crops entries, with RapidOCR and er_crop fallbacks."""
+    """Extract native PDF text from YAML crop/stem_crops+part_crops/crops/q_crops, with RapidOCR and ER fallbacks."""
     paper_id = re.sub(r"_q\d{2}(?:_[a-z])?$", "", qid)
-    crop = meta.get("crop")
-    if not crop and isinstance(meta.get("q_crops"), list) and meta["q_crops"]:
-        crop = [
-            {"page": int(s[0]), "rect": [float(s[1]), float(s[2]), float(s[3]), float(s[4])]}
-            for s in meta["q_crops"]
-            if isinstance(s, (list, tuple)) and len(s) >= 5
-        ]
-    txt = _extract_segs_text(crop, paper_id) if (crop and isinstance(crop, list)) else ""
+    segs: list[dict] = []
+    if isinstance(meta.get("crop"), list) and meta["crop"]:
+        segs = _to_seg_dicts(meta["crop"])
+    else:
+        combined: list[dict] = []
+        if isinstance(meta.get("stem_crops"), list) and meta["stem_crops"]:
+            combined.extend(_to_seg_dicts(meta["stem_crops"]))
+        if isinstance(meta.get("part_crops"), list) and meta["part_crops"]:
+            combined.extend(_to_seg_dicts(meta["part_crops"]))
+        elif isinstance(meta.get("crops"), list) and meta["crops"]:
+            combined.extend(_to_seg_dicts(meta["crops"]))
+        elif isinstance(meta.get("q_crops"), list) and meta["q_crops"]:
+            combined.extend(_to_seg_dicts(meta["q_crops"]))
+        seen_keys: set[tuple] = set()
+        for seg in combined:
+            rk = (int(seg["page"]), tuple(round(float(v), 1) for v in seg["rect"]))
+            if rk not in seen_keys:
+                seen_keys.add(rk)
+                segs.append(seg)
+
+    txt = _extract_segs_text(segs, paper_id) if segs else ""
     if len(txt.strip()) < 15:
-        ocr_txt = _rapidocr_fallback(ASSETS_DIR / "q_crops" / f"{qid}.png")
-        if ocr_txt:
-            txt = ocr_txt
-    if (not txt or _is_garbled_text(txt)) and isinstance(meta.get("er_crop"), list):
-        er_txt = _extract_segs_text(meta["er_crop"], paper_id)
-        if er_txt and not _is_garbled_text(er_txt):
-            return er_txt
+        ocr_parts: list[str] = []
+        pqid = str(meta.get("parent_qid") or "")
+        if pqid and isinstance(meta.get("stem_crops"), list) and meta["stem_crops"]:
+            st_ocr = _rapidocr_fallback(ASSETS_DIR / "q_crops" / f"{pqid}_stem.png")
+            if st_ocr:
+                ocr_parts.append(st_ocr)
+        p_ocr = _rapidocr_fallback(ASSETS_DIR / "q_crops" / f"{qid}.png")
+        if p_ocr:
+            ocr_parts.append(p_ocr)
+        if ocr_parts:
+            txt = "\n".join(ocr_parts)
+    if not txt or _is_garbled_text(txt):
+        er_raw = meta.get("er_crop")
+        if not er_raw and isinstance(meta.get("er_crops"), list) and meta["er_crops"]:
+            m_er = re.match(r"^(\d{4}_[msw]\d{2})_qp_", paper_id)
+            if m_er:
+                er_raw = [
+                    {"file": f"er/{m_er.group(1)}_er.pdf", "page": int(s[0]), "rect": [float(s[1]), float(s[2]), float(s[3]), float(s[4])]}
+                    for s in meta["er_crops"]
+                    if isinstance(s, (list, tuple)) and len(s) >= 5
+                ]
+        if isinstance(er_raw, list) and er_raw:
+            er_txt = _extract_segs_text(er_raw, paper_id)
+            if er_txt and not _is_garbled_text(er_txt):
+                return er_txt
     return txt
 
 
@@ -377,7 +463,22 @@ def build_user_content(qid: str, body: str, meta: dict | None = None) -> list[di
     for img_name in re.findall(r"!\[[^\]]*\]\(\.\./assets/([^)]+)\)", q_body):
         img_path = ASSETS_DIR / img_name
         if img_path.is_file():
-            b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+            raw_bytes = img_path.read_bytes()
+            try:
+                from io import BytesIO
+                from PIL import Image
+
+                with Image.open(BytesIO(raw_bytes)) as im:
+                    if max(im.width, im.height) > 4000:
+                        scale = 4000.0 / float(max(im.width, im.height))
+                        nw = max(1, int(im.width * scale))
+                        nh = max(1, int(im.height * scale))
+                        buf = BytesIO()
+                        im.resize((nw, nh), Image.LANCZOS).save(buf, format="PNG")
+                        raw_bytes = buf.getvalue()
+            except Exception:
+                pass
+            b64 = base64.b64encode(raw_bytes).decode("ascii")
             content.append(
                 {
                     "type": "image_url",

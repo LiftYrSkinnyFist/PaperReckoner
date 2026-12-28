@@ -4,22 +4,39 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PaperReckoner</title>
+  <script>(function(){try{var t=localStorage.getItem("paper_reckoner_theme");if(t==="dark"||t==="light"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}})();</script>
   <link rel="stylesheet" href="/static/katex/katex.min.css">
   <link id="exam-style-link" rel="stylesheet" href="/exam_style.css">
-  <link rel="stylesheet" href="/static/note_focus.css?v=20261222_1">
-  <link rel="stylesheet" href="/static/app.css?v=20261222_8">
+  <link rel="stylesheet" href="/static/note_focus.css?v=20261225_1">
+  <link rel="stylesheet" href="/static/app.css?v=20261225_9">
+  <link rel="stylesheet" href="/static/theme.css?v=20261225_6">
   <script src="/static/katex/katex.min.js"></script>
   <script src="/static/katex/auto-render.min.js"></script>
   <script src="/static/vendor/marked.min.js"></script>
   <script src="/static/vendor/purify.min.js"></script>
   <script src="/static/vendor/echarts.min.js"></script>
-  <script src="/static/note_focus.js?v=20261222_2"></script>
+  <script src="/static/note_focus.js?v=20261225_7"></script>
 </head>
 <body>
   <header class="topbar no-print">
     <div class="brand">
       <span class="brand-title">PaperReckoner</span>
-      <select id="domain-select" class="domain-select" aria-label="Select domain"></select>
+      <select id="domain-select" class="domain-select hidden" aria-label="Select domain"></select>
+      <div id="domain-picker" class="domain-picker">
+        <button id="domain-picker-btn" class="domain-picker-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch domain">
+          <span id="domain-picker-label" class="domain-picker-label">Loading...</span>
+          <span class="domain-picker-chevron" aria-hidden="true">&#9662;</span>
+        </button>
+        <div id="domain-picker-popover" class="domain-picker-popover hidden" role="dialog" aria-label="Select question bank">
+          <div class="dp-search-wrap">
+            <input id="domain-picker-search" class="dp-search-input" type="text" placeholder="Search domain..." autocomplete="off">
+            <button id="btn-dp-organize" class="dp-org-btn" type="button" title="Organize Domains" aria-label="Organize Domains" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="#fff"/><circle cx="15" cy="12" r="2" fill="#fff"/><circle cx="11" cy="18" r="2" fill="#fff"/></svg></button>
+          </div>
+          <div id="domain-picker-recent" class="dp-recent hidden"></div>
+          <div id="domain-picker-grid" class="dp-grid" role="listbox"></div>
+          <div id="domain-picker-organize" class="dp-organize hidden"></div>
+        </div>
+      </div>
       <button id="btn-rescan-domains" class="btn-rescan" type="button" title="Rescan Domains" aria-label="Rescan Domains"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>
       <button id="btn-add-question" class="btn-rescan hidden" type="button" title="Add Question" aria-label="Add Question"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
       <span id="rescan-status" class="rescan-status" aria-live="polite"></span>
@@ -29,6 +46,7 @@
       <button class="tab-btn" data-tab="locate" type="button" title="Screenshot Locate" aria-label="Screenshot Locate"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg></button>
       <button class="tab-btn" data-tab="pain" type="button" title="Pain Field &amp; Sync" aria-label="Pain Field &amp; Sync"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg></button>
       <button class="tab-btn" data-tab="saved" type="button" title="Saved Bank" aria-label="Saved Bank"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h12v17l-6-4-6 4V4z"/></svg><span id="saved-bank-count" class="tab-count-badge">0</span></button>
+      <button id="btn-theme-toggle" class="btn-theme-toggle" type="button" title="Switch to Dark Mode" aria-label="Switch to Dark Mode" aria-pressed="false"></button>
     </nav>
   </header>
 
@@ -124,7 +142,7 @@
                   <input id="q-bookmarked-only" type="checkbox">
                   <span>Bookmarked only (<span id="bookmark-count">0</span>)</span>
                 </label>
-                <label>Year (Filter)
+                <label id="q-year-wrap">Year (Filter)
                   <input id="q-year" type="text" placeholder="e.g. 2023">
                 </label>
                 <label id="q-format-wrap">Format (Filter)
@@ -355,6 +373,7 @@
               <input id="saved-search-input" class="saved-search-input" type="text" placeholder="Search QID, syllabus code, or note...">
               <select id="saved-sort-select" class="saved-sort-select" aria-label="Sort saved questions">
                 <option value="newest">Newest Saved</option>
+                <option value="updated">Recently Updated</option>
                 <option value="syllabus">Syllabus Order</option>
                 <option value="qid">QID</option>
                 <option value="has_note">Has Note First</option>
@@ -431,8 +450,27 @@
           <button id="btn-detail-close" class="btn sm btn-icon btn-close-icon" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
         </div>
       </div>
-      <div id="detail-meta-editor" class="detail-meta-editor hidden"></div>
       <div id="detail-body" class="detail-body"></div>
+    </div>
+  </div>
+
+  <div id="edit-question-modal" class="modal-backdrop edit-q-backdrop hidden no-print">
+    <div class="modal-dialog edit-q-dialog">
+      <div class="modal-header edit-q-header">
+        <div class="edit-q-title-row">
+          <strong id="edit-q-title">Edit Question</strong>
+          <span id="edit-q-domain-badge" class="dom-tag"></span>
+        </div>
+        <button id="btn-edit-q-close" class="btn sm btn-icon btn-close-icon" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+      </div>
+      <div id="detail-meta-editor" class="edit-q-body"></div>
+      <div class="edit-q-footer">
+        <span id="meta-edit-status" class="status-msg"></span>
+        <span class="btn-row">
+          <button id="btn-meta-cancel" class="btn sm" type="button">Cancel</button>
+          <button id="btn-meta-save" class="btn sm primary" type="button">Save</button>
+        </span>
+      </div>
     </div>
   </div>
 
@@ -463,33 +501,58 @@
       </div>
       <form id="add-q-form" class="detail-body add-q-form">
         <div class="add-q-grid">
-          <label>Source
-            <input id="add-q-source" type="text" list="add-q-source-list" placeholder="e.g. Official Sample">
+          <label>QID (optional, unique ID)
+            <input id="add-q-id" type="text" placeholder="e.g. ielts_c21_t2_w2">
+          </label>
+          <label>Source (category / book)
+            <input id="add-q-source" type="text" list="add-q-source-list" placeholder="e.g. cam / official / recall / custom">
             <datalist id="add-q-source-list"></datalist>
           </label>
-          <label>Syllabus Code
+        </div>
+        <div id="add-q-row2" class="add-q-grid">
+          <label id="add-q-syllabus-wrap"><span id="add-q-syllabus-lbl">Syllabus Code</span>
             <select id="add-q-syllabus"></select>
           </label>
+          <div id="add-q-facets" class="add-q-facets-inline"></div>
         </div>
-        <div id="add-q-facets" class="add-q-grid"></div>
-        <label>Question Prompt (Markdown; supports Ctrl+V paste chart image)
-          <textarea id="add-q-body" rows="6" placeholder="Write the question prompt here..."></textarea>
-        </label>
+        <div class="add-q-toolbar">
+          <span class="add-q-lbl-title">Question Prompt (supports Ctrl+V paste chart image)</span>
+          <div class="add-q-toolbar-right">
+            <label id="add-q-tpl-wrap" class="add-q-toggle-lbl hidden">
+              <input id="add-q-use-template" type="checkbox" checked>
+              <span>Use Exam Box Template</span>
+            </label>
+            <div class="add-q-mode-tabs" role="tablist">
+              <button id="add-q-tab-edit" type="button" class="btn sm active">Edit</button>
+              <button id="add-q-tab-preview" type="button" class="btn sm">Preview</button>
+            </div>
+          </div>
+        </div>
+        <textarea id="add-q-body" rows="6" placeholder="Paste the raw prompt text here..."></textarea>
+        <div id="add-q-preview" class="md-note md-stem detail-qmd add-q-preview hidden"></div>
         <div class="add-q-attach-row">
           <label class="btn sm add-q-file-lbl">Attach Chart / Figure Image
             <input id="add-q-img-input" type="file" accept="image/*" multiple hidden>
           </label>
-          <span id="add-q-img-status" class="muted"></span>
         </div>
-        <label>Examiner's Report / Comment (optional plain Markdown, saved as <code>er_md</code>)
-          <textarea id="add-q-er" rows="5" placeholder="Optional sample answer / examiner's comment in plain Markdown..."></textarea>
-        </label>
+        <div id="add-q-img-strip" class="img-attach-strip"></div>
+        <div class="add-q-toolbar">
+          <span class="add-q-lbl-title">Examiner's Report / Comment (optional plain Markdown, saved as <code>er_md</code>)</span>
+          <div class="add-q-toolbar-right">
+            <div class="add-q-mode-tabs" role="tablist">
+              <button id="add-q-er-tab-edit" type="button" class="btn sm active">Edit</button>
+              <button id="add-q-er-tab-preview" type="button" class="btn sm">Preview</button>
+            </div>
+          </div>
+        </div>
+        <textarea id="add-q-er" rows="5" placeholder="Optional sample answer / examiner's comment in plain Markdown..."></textarea>
+        <div id="add-q-er-preview" class="md-note md-er add-q-preview hidden"></div>
         <div class="add-q-attach-row">
           <label class="btn sm add-q-file-lbl">Attach ER Screenshot (optional)
             <input id="add-q-er-img-input" type="file" accept="image/*" multiple hidden>
           </label>
-          <span id="add-q-er-img-status" class="muted"></span>
         </div>
+        <div id="add-q-er-img-strip" class="img-attach-strip"></div>
         <div class="add-q-actions">
           <span id="add-q-status" class="status-msg"></span>
           <div class="btn-row">
@@ -501,6 +564,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261222_10"></script>
+  <script src="/static/theme.js?v=20261222_1"></script>
+  <script src="/static/app.js?v=20261225_26"></script>
 </body>
 </html>

@@ -20,12 +20,30 @@
 
   const domain = data.domain || "caie_9702_p1";
   const itemsList = data.items || (data.qids || data.ids || []).map((qid) => ({ domain, qid }));
-  const ids = itemsList.map((it) => it.qid);
+  const itemMap = {};
   const itemDomains = {};
-  itemsList.forEach((it) => { itemDomains[it.qid] = it.domain || domain; });
+  itemsList.forEach((it) => {
+    itemMap[it.qid] = it;
+    itemDomains[it.qid] = it.domain || domain;
+  });
+  const ids = itemsList.map((it) => it.qid);
   const isMixed = new Set(Object.values(itemDomains)).size > 1;
   const choicesMap = data.choicesMap || {};
   const extMap = data.extMap || {};
+
+  function isStructuredItem(qid) {
+    const info = itemMap[qid] || {};
+    if (info.has_mcq_answer === false) return true;
+    if (info.format_type === "structured" || info.grading_mode === "structured") return true;
+    if (data.grading_mode === "structured" || data.format_type === "structured") return true;
+    return false;
+  }
+
+  function renderMdSafe(rawText, dom) {
+    const fn = window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown;
+    if (typeof fn === "function") return fn(rawText, dom);
+    return String(rawText || "").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+  }
 
   const DOMAIN_LABELS = {
     caie_9701_p1: "CAIE 9701 Chemistry",
@@ -86,33 +104,40 @@
       }
     });
 
-    fbEl.classList.remove("hidden", "is-correct", "is-wrong");
-    if (res.is_correct === true) {
-      fbEl.classList.add("is-correct");
-      fbEl.textContent = `Correct — Official Answer: ${res.correct_answer}`;
-    } else if (res.is_correct === false) {
-      fbEl.classList.add("is-wrong");
-      fbEl.textContent = `Incorrect (Selected ${res.choice}) — Official Answer: ${res.correct_answer}`;
+    const hasAns = Boolean(res.correct_answer && String(res.correct_answer).trim());
+    if (hasAns) {
+      fbEl.classList.remove("hidden", "is-correct", "is-wrong");
+      if (res.is_correct === true) {
+        fbEl.classList.add("is-correct");
+        fbEl.textContent = `Correct — Official Answer: ${res.correct_answer}`;
+      } else if (res.is_correct === false) {
+        fbEl.classList.add("is-wrong");
+        fbEl.textContent = `Incorrect (Selected ${res.choice}) — Official Answer: ${res.correct_answer}`;
+      } else {
+        fbEl.textContent = `Official Answer: ${res.correct_answer}`;
+      }
     } else {
-      fbEl.textContent = `Official Answer: ${res.correct_answer}`;
+      fbEl.classList.add("hidden");
+      fbEl.classList.remove("is-correct", "is-wrong");
+      fbEl.textContent = "";
     }
 
-    const erLabel = (domain === "physics_bowl" || domain === "tmua")
-      ? "Official Solution"
-      : (domain.startsWith("caie_") ? "Examiner's Report" : "");
-    if (res.has_er && erLabel) {
-      if (res.er_url) {
-        erBox.innerHTML = `<div class="pr-er-title">${erLabel}</div>
-          <img class="pr-er-img" src="${res.er_url}" alt="${erLabel}">`;
-        erBox.classList.remove("hidden");
-      } else if (res.er_text) {
-        erBox.innerHTML = `<div class="pr-er-title">${erLabel}</div>
-          <div class="pr-er-text">${res.er_text}</div>`;
-        erBox.classList.remove("hidden");
-      } else {
-        erBox.classList.add("hidden");
-        erBox.innerHTML = "";
+    const itemDom = itemDomains[qid] || domain;
+    const info = itemMap[qid] || {};
+    const erLabel = res.er_label || info.er_label || (res.has_er ? "Examiner's Report" : "");
+    const erText = res.er_text || info.er_text || "";
+    const erUrl = res.er_url || info.er_img_url || null;
+    if ((res.has_er || erText || erUrl) && erLabel) {
+      let inner = `<div class="pr-er-title">${erLabel}</div>`;
+      if (erUrl) {
+        inner += `<img class="pr-er-img" src="${erUrl}" alt="${erLabel}">`;
       }
+      if (erText) {
+        const isHtml = /^\s*</.test(erText) && /<\/[a-z]+>/i.test(erText);
+        inner += `<div class="md-note md-er pr-er-md">${isHtml ? erText : renderMdSafe(erText, itemDom)}</div>`;
+      }
+      erBox.innerHTML = inner;
+      erBox.classList.remove("hidden");
     } else {
       erBox.classList.add("hidden");
       erBox.innerHTML = "";
@@ -148,12 +173,39 @@
     if (!ids.length) return;
     const qid = ids[curIdx];
     const itemDom = itemDomains[qid] || domain;
+    const itemInfo = itemMap[qid] || {};
     document.getElementById("pr-slide-counter").textContent = `Slide ${curIdx + 1} / ${ids.length}`;
     document.getElementById("pr-qnum").textContent = `Question ${curIdx + 1}`;
     document.getElementById("pr-qid").textContent = isMixed ? `${itemDom} · ${qid}` : qid;
     document.getElementById("pr-ext-badge").classList.toggle("hidden", !extMap[qid]);
-    document.getElementById("pr-qimg").src = `/assets/${itemDom}/q_crops/${qid}.png`;
-    document.getElementById("pr-qimg").alt = qid;
+
+    const qimgEl = document.getElementById("pr-qimg");
+    const qmdEl = document.getElementById("pr-qmd");
+    const useMarkdownBody = Boolean(
+      (itemInfo.effective_render_mode === "markdown" && itemInfo.body_md) ||
+      (!itemInfo.q_img_url && itemInfo.body_md)
+    );
+    if (useMarkdownBody) {
+      if (qimgEl) {
+        qimgEl.classList.add("hidden");
+        qimgEl.removeAttribute("src");
+        qimgEl.alt = "";
+      }
+      if (qmdEl) {
+        qmdEl.innerHTML = renderMdSafe(itemInfo.body_md, itemDom);
+        qmdEl.classList.remove("hidden");
+      }
+    } else {
+      if (qmdEl) {
+        qmdEl.classList.add("hidden");
+        qmdEl.innerHTML = "";
+      }
+      if (qimgEl) {
+        qimgEl.classList.remove("hidden");
+        qimgEl.src = itemInfo.q_img_url || `/assets/${itemDom}/q_crops/${qid}.png`;
+        qimgEl.alt = qid;
+      }
+    }
 
     jumpSel.value = String(curIdx);
     document.getElementById("btn-prev").disabled = curIdx === 0;
@@ -161,15 +213,23 @@
 
     const optsEl = document.getElementById("pr-opts");
     optsEl.innerHTML = "";
-    getChoiceLetters(qid).forEach((ch) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "opt-btn";
-      btn.dataset.opt = ch;
-      btn.textContent = ch;
-      btn.addEventListener("click", () => checkOrReveal(ch));
-      optsEl.appendChild(btn);
-    });
+    const structured = isStructuredItem(qid);
+    optsEl.classList.toggle("hidden", structured);
+    if (!structured) {
+      getChoiceLetters(qid).forEach((ch) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "opt-btn";
+        btn.dataset.opt = ch;
+        btn.textContent = ch;
+        btn.addEventListener("click", () => checkOrReveal(ch));
+        optsEl.appendChild(btn);
+      });
+    }
+    const revBtn = document.getElementById("btn-reveal");
+    if (revBtn) {
+      revBtn.textContent = structured ? "Reveal Examiner's Report" : "Reveal Answer";
+    }
 
     renderFeedback(qid);
   }
@@ -180,6 +240,22 @@
     renderFeedback(ids[curIdx]);
   }
 
+  const ICON_FS_ENTER =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+  const ICON_FS_EXIT =
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+
+  function renderFullscreenBtn() {
+    const fsBtn = document.getElementById("btn-fullscreen");
+    if (!fsBtn) return;
+    const isFs = Boolean(document.fullscreenElement);
+    fsBtn.innerHTML = isFs ? ICON_FS_EXIT : ICON_FS_ENTER;
+    const label = isFs ? "Exit Fullscreen" : "Fullscreen";
+    fsBtn.title = label;
+    fsBtn.setAttribute("aria-label", label);
+    fsBtn.setAttribute("aria-pressed", isFs ? "true" : "false");
+  }
+
   function toggleFullscreen() {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.().catch(() => {});
@@ -187,6 +263,8 @@
       document.exitFullscreen?.().catch(() => {});
     }
   }
+  document.addEventListener("fullscreenchange", renderFullscreenBtn);
+  renderFullscreenBtn();
 
   document.getElementById("btn-prev").addEventListener("click", () => {
     if (curIdx > 0) {
@@ -227,7 +305,7 @@
       toggleFullscreen();
     } else {
       const k = e.key.toUpperCase();
-      if (/^[A-H]$/.test(k) && ids.length) {
+      if (/^[A-H]$/.test(k) && ids.length && !isStructuredItem(ids[curIdx])) {
         const valid = getChoiceLetters(ids[curIdx]);
         if (valid.includes(k)) {
           e.preventDefault();

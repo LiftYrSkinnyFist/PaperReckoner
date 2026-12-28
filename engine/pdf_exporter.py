@@ -119,7 +119,7 @@ def _show_clean_clip(
     clip_rect: fitz.Rect,
     hide_rect: list[float] | list[list[float]] | None = None,
 ) -> None:
-    """Copy a single page, redact all text strictly outside clip_rect (and inside hide_rect(s)), and place vector clip."""
+    """Copy a single page, normalize rotation, redact all exterior text outside clip_rect (and hide_rect(s)), and place vector clip."""
     rects_to_hide: list[list[float]] = []
     if hide_rect:
         if isinstance(hide_rect[0], (list, tuple)):
@@ -136,12 +136,6 @@ def _show_clean_clip(
         tmp_page = tmp_doc[0]
         if has_rot:
             tmp_page.remove_rotation()
-
-        if _clip_has_math_font(tmp_page, clip_rect):
-            dest_page.show_pdf_page(target_rect, tmp_doc, 0, clip=clip_rect)
-            for hr in rects_to_hide:
-                _draw_hide_rect(dest_page, target_rect, clip_rect, hr)
-            return
 
         before_txt = tmp_page.get_text("text", clip=clip_rect) or ""
         before_ufffd = before_txt.count("\ufffd")
@@ -167,7 +161,7 @@ def _show_clean_clip(
             ]
             for sr in strips:
                 if sr.width > 0.5 and sr.height > 0.5:
-                    tmp_page.add_redact_annot(sr, fill=None)
+                    tmp_page.add_redact_annot(sr, fill=False)
             for hr in rects_to_hide:
                 tmp_page.add_redact_annot(fitz.Rect(hr), fill=(1, 1, 1))
             tmp_page.apply_redactions(
@@ -206,8 +200,31 @@ def _load_q_meta_and_er(md_path: Path) -> tuple[dict, str]:
     return meta, er_txt
 
 
+def _file_to_data_uri(target: Path) -> str | None:
+    """Read a validated local image file and return an inline base64 data URI."""
+    import base64
+    import mimetypes
+
+    try:
+        mime, _ = mimetypes.guess_type(target.name)
+        if not mime or not mime.startswith("image/"):
+            ext = target.suffix.lower().lstrip(".")
+            mime = {
+                "png": "image/png",
+                "jpg": "image/jpeg",
+                "jpeg": "image/jpeg",
+                "webp": "image/webp",
+                "gif": "image/gif",
+                "svg": "image/svg+xml",
+            }.get(ext, "image/png")
+        b64 = base64.b64encode(target.read_bytes()).decode("ascii")
+        return f"data:{mime};base64,{b64}"
+    except Exception:
+        return None
+
+
 def _rewrite_note_images_for_pdf(note_text: str, domain: str) -> str:
-    """Rewrite /api/notes/assets/<dom>/<file> and ![[file|width]] to jailed file:/// URIs for offline PDF export."""
+    """Rewrite /api/notes/assets/<dom>/<file> and ![[file|width]] to jailed inline base64 data URIs for offline PDF export."""
     note_assets_root = ROOT / "user_data" / "note_assets"
 
     def _resolve_local_uri(dom: str, fname: str) -> str | None:
@@ -219,7 +236,7 @@ def _rewrite_note_images_for_pdf(note_text: str, domain: str) -> str:
         cand = (base / fname).resolve()
         if not cand.is_relative_to(base) or not cand.is_file():
             return None
-        return cand.as_uri()
+        return _file_to_data_uri(cand)
 
     # 1. Obsidian wiki-embed: ![[filename.ext]] or ![[filename.ext|360]]
     def _repl_wiki(m: re.Match) -> str:
@@ -374,6 +391,12 @@ def _build_notes_appendix_html(note_entries: list[dict]) -> str:
       padding: 0.5pt 2.5pt;
       border-radius: 2pt;
     }}
+    .md-note mark {{
+      background: rgba(250, 204, 21, 0.35);
+      color: inherit;
+      padding: 0 1.5pt;
+      border-radius: 1.5pt;
+    }}
     .md-note pre {{
       margin: 3pt 0 4.5pt 0;
       padding: 5pt 7pt;
@@ -409,14 +432,55 @@ def _build_notes_appendix_html(note_entries: list[dict]) -> str:
     .er-section {{ break-before: page; page-break-before: always; }}
     .er-section h2 {{ margin: 0 0 10pt 0; font-size: 12.5pt; border-bottom: 1pt solid #222; padding-bottom: 4pt; }}
     .er-item {{ margin: 0 0 14pt 0; }}
+    .er-item + .er-item {{ break-before: page; page-break-before: always; }}
     .er-item-hdr {{ font-size: 9pt; font-weight: 700; color: #222; margin: 0 0 4pt 0; }}
-    .er-img {{ display: block; max-width: 100%; height: auto; margin: 4pt 0 8pt 0; border: 0.5pt solid #e5e7eb; }}
-    .er-text {{ font-size: 9.2pt; line-height: 1.5; }}
+    .er-img {{ display: block; max-width: 100%; max-height: 220mm; width: auto; height: auto; margin: 10px auto; border: 0.5pt solid #e5e7eb; }}
+    .er-text {{ font-size: 9.4pt; line-height: 1.55; color: #111111; width: 100%; box-sizing: border-box; }}
+    .md-er {{ width: 100%; max-width: none; box-sizing: border-box; }}
+    .md-er h3, .md-er h4 {{
+      font-size: 10.4pt; font-weight: 700; color: #111111;
+      margin: 12pt 0 6pt 0; line-height: 1.35;
+    }}
+    .md-er > h3:first-child, .md-er > h4:first-child, .md-er > *:first-child {{
+      margin-top: 0;
+    }}
+    .er-band-badge {{
+      display: inline-block;
+      border: 1px solid #111111;
+      background: transparent;
+      color: #111111;
+      padding: 1px 7px;
+      font-size: 11px;
+      font-weight: 700;
+      margin-left: 8px;
+      vertical-align: middle;
+      border-radius: 0;
+    }}
+    .md-er blockquote {{
+      border: 1px solid #111111;
+      background: transparent;
+      color: #111111;
+      padding: 12px 16px;
+      margin: 8px 0 16px 0;
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 0;
+      font-style: normal;
+      font-weight: 400;
+      line-height: 1.55;
+      break-inside: auto;
+      page-break-inside: auto;
+    }}
+    .md-er blockquote p {{ margin: 0 0 7pt 0; }}
+    .md-er blockquote p:last-child {{ margin-bottom: 0; }}
+    .md-er p {{ margin: 0 0 7pt 0; line-height: 1.55; }}
     .md-note img {{
       display: block;
       max-width: 100%;
+      max-height: 220mm;
+      width: auto;
       height: auto;
-      margin: 4pt 0;
+      margin: 10px auto;
       border: 0.6pt solid #ddd;
       background: #fff;
     }}
@@ -467,10 +531,25 @@ def _build_notes_appendix_html(note_entries: list[dict]) -> str:
           return "@@PR_MATH_" + idx + "@@";
         }};
         let protectedText = raw.replace(/\\$\\$([\\s\\S]+?)\\$\\$/g, (m) => saveMath(m));
+        protectedText = protectedText.replace(/\\\\\\[([\\s\\S]+?)\\\\\\]/g, (m) => saveMath(m));
+        protectedText = protectedText.replace(/\\\\\\(([\\s\\S]+?)\\\\\\)/g, (m) => saveMath(m));
         protectedText = protectedText.replace(
           /(^|[^\\\\])\\$(?!\\s)([^\\n$]+?)(?<!\\s)\\$/g,
           (m, pre, body) => pre + saveMath("$" + body + "$")
         );
+        const codeStore = [];
+        const saveCode = (seg) => {{
+          const idx = codeStore.length;
+          codeStore.push(seg);
+          return "@@PR_CODE_" + idx + "@@";
+        }};
+        protectedText = protectedText.replace(/```[\\s\\S]*?```|~~~[\\s\\S]*?~~~/g, saveCode);
+        protectedText = protectedText.replace(/`[^`\\n]+`/g, saveCode);
+        protectedText = protectedText.replace(
+          /(^|[^\\w=\\\\])==([^\\s=](?:[^\\n]*?[^\\s=])?)==(?![=])/g,
+          "$1<mark>$2</mark>"
+        );
+        protectedText = protectedText.replace(/@@PR_CODE_(\\d+)@@/g, (_, idxStr) => codeStore[Number(idxStr)] || "");
         let parsed = marked.parse(protectedText, {{ gfm: true, breaks: true }});
         parsed = parsed.replace(/@@PR_MATH_(\\d+)@@/g, (_, idxStr) => {{
           const orig = mathStore[Number(idxStr)] || "";
@@ -482,6 +561,10 @@ def _build_notes_appendix_html(note_entries: list[dict]) -> str:
         }});
         const tmp = document.createElement("div");
         tmp.innerHTML = cleanHtml;
+        tmp.querySelectorAll("img").forEach((img) => {{
+          const s = (img.getAttribute("src") || "").trim();
+          if (!/^(?:data:image\\/|https?:|file:)/i.test(s)) img.remove();
+        }});
         if (typeof renderMathInElement === "function") {{
           renderMathInElement(tmp, {{
             delimiters: [
@@ -608,22 +691,48 @@ def _render_notes_appendix_pdf(note_entries: list[dict]) -> tuple[bytes | None, 
 
 
 def _rewrite_domain_md_images(md_text: str, dom_dir: Path) -> str:
-    """Rewrite relative ../assets/... and assets/... Markdown image links to jailed file:/// URIs."""
+    """Rewrite relative ../assets/..., assets/..., /assets/<dom>/..., and /api/notes/assets/<dom>/... links to jailed inline base64 data URIs."""
     root = dom_dir.resolve()
+    repo_root = root.parent.parent if root.parent.name == "domains" else None
 
     def _repl(match: re.Match[str]) -> str:
         alt = match.group(1)
         ref = match.group(2).strip()
         if ref.startswith(("http://", "https://", "data:", "file://")):
             return match.group(0)
-        rel = ref[3:] if ref.startswith("../assets/") else ref
-        if not rel.startswith("assets/"):
-            return match.group(0)
         try:
+            if ref.startswith("/assets/"):
+                parts = ref.split("/", 3)
+                if len(parts) == 4 and repo_root is not None:
+                    dom_part = parts[2]
+                    rel_part = parts[3].lstrip("/")
+                    dom_target = (repo_root / "domains" / dom_part).resolve()
+                    target = (dom_target / "assets" / rel_part).resolve()
+                    if target.is_relative_to(dom_target) and target.is_file():
+                        data_uri = _file_to_data_uri(target)
+                        if data_uri:
+                            return f"![{alt}]({data_uri})"
+                return match.group(0)
+            if ref.startswith("/api/notes/assets/"):
+                parts = ref.split("/", 5)
+                if len(parts) == 6 and repo_root is not None:
+                    dom_part = parts[4]
+                    fname = parts[5].split("?", 1)[0]
+                    note_root = (repo_root / "user_data" / "note_assets" / dom_part).resolve()
+                    target = (note_root / fname).resolve()
+                    if target.is_relative_to(note_root) and target.is_file():
+                        data_uri = _file_to_data_uri(target)
+                        if data_uri:
+                            return f"![{alt}]({data_uri})"
+                return match.group(0)
+            rel = ref[3:] if ref.startswith("../assets/") else ref
+            if not rel.startswith("assets/"):
+                return match.group(0)
             target = (root / rel).resolve()
             if not target.is_relative_to(root) or not target.is_file():
                 return match.group(0)
-            return f"![{alt}]({target.as_uri()})"
+            data_uri = _file_to_data_uri(target)
+            return f"![{alt}]({data_uri})" if data_uri else match.group(0)
         except Exception:
             return match.group(0)
 
@@ -631,7 +740,7 @@ def _rewrite_domain_md_images(md_text: str, dom_dir: Path) -> str:
 
 
 def _resolve_markdown_er_uris(dom_dir: Path, qid: str, meta: dict) -> list[str]:
-    """Return jailed file:/// URIs for ER images declared in er_crops/er_crop or fallback assets/er_crops/<qid>.png."""
+    """Return jailed base64 data URIs for ER images declared in er_crops/er_crop or fallback assets/er_crops/<qid>.png."""
     root = dom_dir.resolve()
     candidates: list[str] = []
     if isinstance(meta.get("er_crops"), list):
@@ -656,10 +765,12 @@ def _resolve_markdown_er_uris(dom_dir: Path, qid: str, meta: dict) -> list[str]:
         try:
             target = (root / rel).resolve()
             if target.is_relative_to(root) and target.is_file():
-                uri = target.as_uri()
-                if uri not in seen:
-                    seen.add(uri)
-                    uris.append(uri)
+                key = str(target)
+                if key not in seen:
+                    seen.add(key)
+                    data_uri = _file_to_data_uri(target)
+                    if data_uri:
+                        uris.append(data_uri)
         except Exception:
             continue
     return uris
@@ -744,18 +855,73 @@ def _build_markdown_paper_html(
     .key-table {{ border-collapse: collapse; width: 100%; font-size: 9pt; }}
     .key-table th, .key-table td {{ border: 0.6pt solid #ccc; padding: 4pt 7pt; text-align: left; }}
     .key-table th {{ background: #f4f4f4; font-weight: 700; }}
-    .q-body img {{
+    .q-body img, .er-img, .md-er img, .md-note img {{
       display: block;
+      margin: 10px auto;
       max-width: 100%;
+      max-height: 220mm;
+      width: auto;
       height: auto;
-      margin: 6pt 0;
+    }}
+    .q-body blockquote {{
+      border: 1px solid #111111;
+      background: transparent;
+      color: #111111;
+      padding: 16px 24px;
+      margin: 14px 0;
+      border-radius: 0;
+    }}
+    .q-body blockquote p {{
+      margin: 0 0 12px 0;
+    }}
+    .q-body blockquote p:last-child {{
+      margin-bottom: 0;
     }}
     .er-section {{ break-before: page; page-break-before: always; }}
     .er-section h2 {{ margin: 0 0 10pt 0; font-size: 12.5pt; border-bottom: 1pt solid #222; padding-bottom: 4pt; }}
     .er-item {{ margin: 0 0 14pt 0; }}
+    .er-item + .er-item {{ break-before: page; page-break-before: always; }}
     .er-item-hdr {{ font-size: 9pt; font-weight: 700; color: #222; margin: 0 0 4pt 0; }}
-    .er-img {{ display: block; max-width: 100%; height: auto; margin: 4pt 0 8pt 0; border: 0.5pt solid #e5e7eb; }}
-    .er-text {{ font-size: 9.2pt; line-height: 1.5; }}
+    .er-img {{ display: block; max-width: 100%; max-height: 220mm; width: auto; height: auto; margin: 10px auto; border: 0.5pt solid #e5e7eb; }}
+    .er-text {{ font-size: 9.4pt; line-height: 1.55; color: #111111; width: 100%; box-sizing: border-box; }}
+    .md-er {{ width: 100%; max-width: none; box-sizing: border-box; }}
+    .md-er h3, .md-er h4 {{
+      font-size: 10.4pt; font-weight: 700; color: #111111;
+      margin: 12pt 0 6pt 0; line-height: 1.35;
+    }}
+    .md-er > h3:first-child, .md-er > h4:first-child, .md-er > *:first-child {{
+      margin-top: 0;
+    }}
+    .er-band-badge {{
+      display: inline-block;
+      border: 1px solid #111111;
+      background: transparent;
+      color: #111111;
+      padding: 1px 7px;
+      font-size: 11px;
+      font-weight: 700;
+      margin-left: 8px;
+      vertical-align: middle;
+      border-radius: 0;
+    }}
+    .md-er blockquote {{
+      border: 1px solid #111111;
+      background: transparent;
+      color: #111111;
+      padding: 12px 16px;
+      margin: 8px 0 16px 0;
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 0;
+      font-style: normal;
+      font-weight: 400;
+      line-height: 1.55;
+      break-inside: auto;
+      page-break-inside: auto;
+    }}
+    .md-er blockquote p {{ margin: 0 0 7pt 0; }}
+    .md-er blockquote p:last-child {{ margin-bottom: 0; }}
+    .md-er p {{ margin: 0 0 7pt 0; line-height: 1.55; }}
     .md-note img {{
       display: block;
       max-width: 100%;
@@ -803,9 +969,16 @@ def _build_markdown_paper_html(
         t = t.replace(/(^|[^\\\\])\\$(?!\\s)([^\\n$]+?)(?<!\\s)\\$/g, (m, pre, b) => pre + save("$" + b + "$"));
         let html = marked.parse(t, {{ gfm: true, breaks: true }});
         html = html.replace(/@@PR_M_(\\d+)@@/g, (_, i) => (store[Number(i)] || "").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
-        const clean = DOMPurify.sanitize(html, {{ USE_PROFILES: {{ html: true }} }});
+        const clean = DOMPurify.sanitize(html, {{
+          USE_PROFILES: {{ html: true }},
+          ALLOWED_URI_REGEXP: /^(?:file:\\/\\/\\/|data:image\\/|https?:)/i,
+        }});
         const div = document.createElement("div");
         div.innerHTML = clean;
+        div.querySelectorAll("img").forEach((img) => {{
+          const s = (img.getAttribute("src") || "").trim();
+          if (!/^(?:data:image\\/|https?:|file:)/i.test(s)) img.remove();
+        }});
         if (typeof renderMathInElement === "function") {{
           renderMathInElement(div, {{
             delimiters: [
@@ -815,6 +988,18 @@ def _build_markdown_paper_html(
             throwOnError: false,
           }});
         }}
+        div.querySelectorAll("h3, h4").forEach((h) => {{
+          const m = h.textContent.match(/^(.*?)(?:\\s*[\\u2014\\u2013\\-:]\\s*|\\s+)(Band\\s+\\d+(?:\\.\\d+)?)\\s*$/i);
+          if (m) {{
+            const prefix = m[1].trim();
+            const badge = m[2].replace(/\\s+/g, " ").trim();
+            h.textContent = prefix ? prefix + " " : "";
+            const sp = document.createElement("span");
+            sp.className = "er-band-badge";
+            sp.textContent = badge;
+            h.appendChild(sp);
+          }}
+        }});
         return div.innerHTML;
       }}
 
@@ -870,7 +1055,7 @@ def _build_markdown_paper_html(
           }}
           if (it.er_text && String(it.er_text).trim()) {{
             const txt = document.createElement("div");
-            txt.className = "er-text";
+            txt.className = "er-text md-er";
             txt.innerHTML = renderMd(it.er_text);
             wrap.appendChild(txt);
           }}
@@ -925,7 +1110,9 @@ def export_markdown_pdf(
             except yaml.YAMLError:
                 meta = {}
             parts = re.split(r"(?m)^##\s+Examiner's Report\s*$", m.group(2), maxsplit=1)
-            body = parts[0].strip()
+            body = parts[0].replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
+            body = re.sub(r"\n{3,}", "\n\n", body)
+            body = re.sub(r"(?m)(^>.*)(?:\n\s*\n)+(?=>)", r"\1\n", body).strip()
             if len(parts) > 1:
                 er_text = parts[1].strip()
         body = _rewrite_domain_md_images(body, dom_dir)
@@ -938,7 +1125,11 @@ def export_markdown_pdf(
                     import domain_inspector as di
                     er_md_path = di.safe_resolve_domain_path(dom_dir, rel)
                     if er_md_path.is_file():
-                        er_text = er_md_path.read_text(encoding="utf-8", errors="ignore").strip()
+                        er_raw = er_md_path.read_text(encoding="utf-8", errors="ignore")
+                        er_raw = er_raw.replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
+                        er_raw = re.sub(r"\n{3,}", "\n\n", er_raw)
+                        er_raw = re.sub(r"(?m)(^>.*)(?:\n\s*\n)+(?=>)", r"\1\n", er_raw).strip()
+                        er_text = _rewrite_domain_md_images(er_raw, dom_dir)
                 except Exception:
                     pass
         entries.append(
@@ -955,6 +1146,8 @@ def export_markdown_pdf(
 
     html_content = _build_markdown_paper_html(entries, title_summary, header_label, include_key, include_er=include_er)
     pdf_bytes: bytes | None = None
+    global LAST_MD_RENDER_DIAGNOSTICS
+    diag: dict = {"broken_images": 0, "failed_requests": [], "console_errors": []}
     try:
         from playwright.sync_api import sync_playwright
 
@@ -965,14 +1158,25 @@ def export_markdown_pdf(
                 browser = p.chromium.launch(headless=True)
                 try:
                     page = browser.new_page()
+                    page.on("requestfailed", lambda req: diag["failed_requests"].append(f"{req.url}: {req.failure}"))
+                    page.on("console", lambda msg: diag["console_errors"].append(msg.text) if msg.type == "error" else None)
                     page.goto(html_path.resolve().as_uri(), wait_until="load")
                     page.wait_for_function("window.__PR_MD_DONE === true", timeout=15000)
+                    try:
+                        page.wait_for_function("Array.from(document.images).every(i => i.complete)", timeout=10000)
+                    except Exception:
+                        pass
                     page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
+                    diag["broken_images"] = int(
+                        page.evaluate("() => Array.from(document.images).filter(i => !i.complete || i.naturalWidth === 0).length")
+                    )
                     pdf_bytes = page.pdf(format="A4", print_background=True, prefer_css_page_size=True)
                 finally:
                     browser.close()
-    except Exception:
+    except Exception as exc:
+        diag["console_errors"].append(str(exc))
         pdf_bytes = None
+    LAST_MD_RENDER_DIAGNOSTICS = diag
 
     if pdf_bytes is None:
         # PyMuPDF text fallback
@@ -1040,6 +1244,9 @@ def export_markdown_pdf(
         out_doc.close()
 
 
+LAST_MD_RENDER_DIAGNOSTICS: dict = {"broken_images": 0, "failed_requests": [], "console_errors": []}
+
+
 def export_vector_pdf(
     domain: str,
     qids: list[str],
@@ -1067,6 +1274,21 @@ def export_vector_pdf(
     out_doc = fitz.open()
     src_docs: dict[tuple[str, str], fitz.Document] = {}
     key_rows: list[tuple[int, str, str, str, str, list]] = []
+    dom_render_modes: dict[str, str] = {}
+
+    def _get_dom_render_mode(d_id: str) -> str:
+        if d_id not in dom_render_modes:
+            mode = "vector_pdf"
+            prof_p = DOMAINS_DIR / d_id / "_cache" / "domain_profile.json"
+            if prof_p.is_file():
+                try:
+                    prof = json.loads(prof_p.read_text(encoding="utf-8"))
+                    if isinstance(prof, dict):
+                        mode = str(prof.get("effective_render_mode") or "vector_pdf").lower()
+                except Exception:
+                    pass
+            dom_render_modes[d_id] = mode
+        return dom_render_modes[d_id]
 
     def _register_page_fonts(pg: fitz.Page) -> None:
         if f_reg_path and f_bold_path:
@@ -1131,6 +1353,24 @@ def export_vector_pdf(
                     ]
             ms_crops = meta.get("ms_crops") or []
             key_rows.append((seq_idx, item_dom, qid, ans, er_txt, er_crop, is_struct, ms_crops))
+
+            has_any_crop_key = any(bool(meta.get(k)) for k in ("crop", "crops", "q_crops", "part_crops", "stem_crops"))
+            if _get_dom_render_mode(item_dom) == "markdown" and not has_any_crop_key:
+                with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                    tmp_md_pdf = Path(tf.name)
+                try:
+                    export_markdown_pdf(item_dom, [qid], tmp_md_pdf, include_key=False, include_er=False)
+                    md_doc = fitz.open(str(tmp_md_pdf))
+                    try:
+                        out_doc.insert_pdf(md_doc)
+                    finally:
+                        md_doc.close()
+                finally:
+                    tmp_md_pdf.unlink(missing_ok=True)
+                page = out_doc.new_page(width=A4_W, height=A4_H)
+                _register_page_fonts(page)
+                y = MARGIN_T
+                continue
 
             crop = meta.get("crop") or []
             stem_segs_raw = meta.get("stem_crops") or []

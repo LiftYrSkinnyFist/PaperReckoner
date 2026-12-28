@@ -20,8 +20,10 @@ YEARS = ("22", "23", "24", "25", "26")
 DOMAIN_SPECS = {
     "caie_9702_p2": {"subject": "9702", "paper": "2", "p1_dom": "caie_9702_p1"},
     "caie_9702_p4": {"subject": "9702", "paper": "4", "p1_dom": "caie_9702_p1"},
+    "caie_9702_p5": {"subject": "9702", "paper": "5", "p1_dom": "caie_9702_p1"},
     "caie_9701_p2": {"subject": "9701", "paper": "2", "p1_dom": "caie_9701_p1"},
     "caie_9701_p4": {"subject": "9701", "paper": "4", "p1_dom": "caie_9701_p1"},
+    "caie_9701_p5": {"subject": "9701", "paper": "5", "p1_dom": "caie_9701_p1"},
 }
 
 HEADERS = {

@@ -33,6 +33,72 @@ import matrix_engine as me  # noqa: E402
 DEFAULT_DOMAIN = "caie_9702_p1"
 STATIC_DIR = ENGINE_DIR / "static"
 KATEX_DIR = STATIC_DIR / "katex"
+IMAGE_PROTOCOL = 2
+APP_BUILD = "20261225-img2"
+
+
+def _get_template_anchor_lines(dom_profile: dict | None) -> list[str]:
+    """Return closing word-count lines from declarative prompt_templates so untokened figures land above them."""
+    if not isinstance(dom_profile, dict):
+        return []
+    pt = dom_profile.get("prompt_templates")
+    variants = pt.get("variants") if isinstance(pt, dict) else None
+    if not isinstance(variants, dict):
+        return []
+    anchors: list[str] = []
+    for v in variants.values():
+        if isinstance(v, dict):
+            wc = str(v.get("word_count") or "").strip()
+            if wc and wc not in anchors:
+                anchors.append(wc)
+    return anchors
+
+
+def _finalize_md_images(
+    text: str,
+    token_map: dict[str, str],
+    fallback_refs: list[str],
+    anchor_lines: list[str],
+) -> tuple[str, list[str]]:
+    """Resolve pending:<tok> placeholders, place untokened fallback images above anchor_lines, and strip any unresolved pending: links."""
+    out = str(text or "")
+    for tok, rel_ref in (token_map or {}).items():
+        if tok:
+            out = out.replace(f"pending:{tok}", rel_ref)
+
+    anchor_set = {str(a).strip() for a in (anchor_lines or []) if str(a).strip()}
+    for rel_ref in (fallback_refs or []):
+        if not rel_ref or rel_ref in out:
+            continue
+        img_md = f"![Question figure]({rel_ref})"
+        if not out.strip():
+            out = img_md
+            continue
+        lines = out.split("\n")
+        insert_idx: int | None = None
+        if anchor_set:
+            for i, ln in enumerate(lines):
+                if ln.strip() in anchor_set:
+                    insert_idx = i
+                    break
+        if insert_idx is not None:
+            before = "\n".join(lines[:insert_idx]).rstrip("\n")
+            after = "\n".join(lines[insert_idx:]).lstrip("\n")
+            out = f"{before}\n\n{img_md}\n\n{after}" if before else f"{img_md}\n\n{after}"
+        else:
+            out = f"{out.rstrip()}\n\n{img_md}"
+
+    unresolved: list[str] = []
+
+    def _strip_pending(match: re.Match[str]) -> str:
+        tok_raw = match.group(1).strip()
+        if tok_raw:
+            unresolved.append(tok_raw)
+        return ""
+
+    out = re.sub(r"!\[[^\]]*\]\(pending:([^)]*)\)", _strip_pending, out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    return out, unresolved
 
 
 def list_available_domains() -> list[str]:
@@ -152,7 +218,11 @@ def render_question(
     _, paths = resolve_domain(domain)
     assets_dir = paths["assets"]
     meta, q_body, er_body = parse_question_full(qid, domain)
-    raw_paragraphs = [p.strip() for p in re.split(r"\r?\n\s*\r?\n", q_body) if p.strip()]
+    # Normalize CRLF/double-CR and merge contiguous blockquote lines so > ... \n>\n> ... stays ONE box
+    q_body = q_body.replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
+    q_body = re.sub(r"\n{3,}", "\n\n", q_body)
+    q_body = re.sub(r"(?m)(^>.*)(?:\n\s*\n)+(?=>)", r"\1\n", q_body)
+    raw_paragraphs = [p.strip() for p in re.split(r"\n\s*\n", q_body) if p.strip()]
     paragraphs: list[str] = []
     for rp in raw_paragraphs:
         lines = [ln.strip() for ln in rp.splitlines() if ln.strip()]
@@ -236,6 +306,12 @@ def render_question(
         lambda m: f'src="{img_prefix}{m.group(1).replace(chr(92), "/").lstrip("/")}"',
         body_html,
     )
+    body_html = re.sub(
+        r'src="assets/([^"]+)"',
+        lambda m: f'src="{img_prefix}{m.group(1).replace(chr(92), "/").lstrip("/")}"',
+        body_html,
+    )
+    body_html = re.sub(r'<img\b[^>]*\bsrc="pending:[^"]*"[^>]*>', "", body_html, flags=re.IGNORECASE)
     body_html = re.sub(
         r"(<tr[^>]*>\s*)<td>(\s*[A-D]\s*)</td>",
         r'\1<td class="opt-cell">\2</td>',
@@ -449,6 +525,11 @@ class QuestionMetaPatchRequest(BaseModel):
     secondary_syllabus: list[str] | None = None
     answer: str | None = None
     out_of_spec: bool | None = None
+    source: str | None = None
+    topic: str | None = None
+    body_md: str | None = None
+    ms_md: str | None = None
+    er_md: str | None = None
 
 
 class ExportPdfRequest(BaseModel):
@@ -532,6 +613,79 @@ def _build_series_options(series_values: list[str], questions: list[dict]) -> li
     return opts
 
 
+def _derive_domain_category_and_short_label(dom: str, raw_label: str, profile: dict | None) -> tuple[str, str]:
+    """Derive a clean category name and concise short_label without hardcoded domain lists."""
+    import re
+
+    p = profile or {}
+    has_proto = bool(p.get("has_protocol_file"))
+    proto_cat = str(p.get("category") or "").strip()
+    proto_disp = str(p.get("display_name") or "").strip()
+
+    # 1. Category
+    low_dom = dom.lower()
+    low_cat = proto_cat.lower()
+    if low_cat in ("admissions", "admissions_mcq") or low_dom.startswith("esat_") or low_dom == "tmua":
+        category = "Admissions"
+    elif low_dom.startswith("caie_06"):
+        category = "CAIE IGCSE"
+    elif low_dom.startswith("caie_97"):
+        category = "CAIE A-Level"
+    elif low_dom.startswith("bpho") or "olympiad" in low_dom or low_dom == "physics_bowl":
+        category = "Olympiad"
+    elif has_proto and proto_cat and low_cat not in ("mcq", "structured", "mixed", "demo_mcq", "demo"):
+        category = proto_cat.replace("_", " ")
+    elif low_cat in ("demo_mcq", "demo"):
+        category = "Custom"
+    else:
+        category = "Custom"
+
+    # 2. Short label
+    def _clean_parens(txt: str) -> str:
+        t = re.sub(r"\s*\(\s*\d{4}\s*[-–]\s*\d{4}\s*\)", "", txt).strip()
+        t = re.sub(r"\s*\(\s*\d{4}\s*\)$", "", t).strip()
+        t = re.sub(r"\s+", " ", t).strip()
+        return t
+
+    def _humanize_slug(slug: str) -> str:
+        acronyms = {"caie": "CAIE", "igcse": "IGCSE", "esat": "ESAT", "tmua": "TMUA", "bpho": "BPhO", "mcq": "MCQ", "ielts": "IELTS"}
+        out = []
+        for tok in slug.split("_"):
+            tl = tok.lower()
+            if tl in acronyms:
+                out.append(acronyms[tl])
+            elif re.fullmatch(r"p\d+", tl):
+                out.append(tl.upper())
+            else:
+                out.append(tok.capitalize())
+        return " ".join(out)
+
+    short_label = ""
+    if has_proto and proto_disp and proto_disp != dom:
+        short_label = _clean_parens(proto_disp)
+    else:
+        m = re.match(rf"^{re.escape(dom)}\s*\((.*)\)\s*$", str(raw_label or "").strip())
+        inner = m.group(1).strip() if m else ""
+        if inner and not re.fullmatch(r"\d{4}", inner) and inner.lower() != dom.lower():
+            cleaned = _clean_parens(inner)
+            cleaned = re.sub(r"\bOlympiad Archetypes\b", "", cleaned, flags=re.I)
+            cleaned = re.sub(r"\bContent Specification\b", "", cleaned, flags=re.I)
+            cleaned = re.sub(r"\bPaper\s+(\d+)\b", r"P\1", cleaned, flags=re.I)
+            cleaned = re.sub(r"\bMathematics\s+1\s*&\s*2\b", "Mathematics", cleaned, flags=re.I)
+            cleaned = re.sub(r"^(?:CAIE|IGCSE)\s+(?:IGCSE\s+)?", "", cleaned, flags=re.I)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip()
+            # Ensure CAIE/paper token clarity
+            pm = re.search(r"_p(\d+)$", low_dom)
+            if pm and not re.search(rf"\bP{pm.group(1)}\b", cleaned, flags=re.I):
+                cleaned = f"{cleaned} P{pm.group(1)}"
+            if cleaned:
+                short_label = cleaned
+        if not short_label:
+            short_label = _humanize_slug(dom)
+
+    return category, short_label
+
+
 def _get_domain_info_obj(dom: str) -> dict:
     _, paths = resolve_domain(dom)
     label = dom
@@ -591,13 +745,22 @@ def _get_domain_info_obj(dom: str) -> dict:
             "overlays": profile.get("overlays", []),
             "controls": profile.get("controls", {}),
             "presets": profile.get("presets", []),
+            "prompt_templates": profile.get("prompt_templates"),
+            "syllabus_map": profile.get("syllabus_map"),
+            "source_filter": profile.get("source_filter"),
             "has_protocol_file": bool(profile.get("has_protocol_file")),
             "has_schema_file": bool(profile.get("has_schema_file")),
         }
 
+    category, short_label = _derive_domain_category_and_short_label(dom, label, profile_summary)
+    question_count = int((profile_summary or {}).get("question_count") or 0)
+
     return {
         "id": dom,
         "label": label,
+        "short_label": short_label,
+        "category": category,
+        "question_count": question_count,
         "format_type": format_type,
         "skip_syllabus": skip_syllabus,
         "series_values": series_vals,
@@ -608,17 +771,116 @@ def _get_domain_info_obj(dom: str) -> dict:
     }
 
 
+DOMAIN_PREFS_PATH = PROJECT_ROOT / "user_data" / "domain_prefs.json"
+
+
+def _normalize_domain_prefs(raw: dict | None) -> dict:
+    data = raw if isinstance(raw, dict) else {}
+    groups_out: list[str] = []
+    seen_groups: set[str] = set()
+    for g in data.get("groups") or []:
+        name = str(g or "").strip()
+        if not name or name.lower() == "uncategorized":
+            continue
+        if name not in seen_groups:
+            seen_groups.add(name)
+            groups_out.append(name)
+    domains_out: dict[str, dict[str, str]] = {}
+    raw_doms = data.get("domains") if isinstance(data.get("domains"), dict) else {}
+    for dom_id, entry in raw_doms.items():
+        dk = str(dom_id or "").strip()
+        if not dk or not isinstance(entry, dict):
+            continue
+        grp = str(entry.get("group") or "").strip()
+        if grp and grp not in seen_groups:
+            grp = ""
+        alias = str(entry.get("alias") or "").strip()
+        if grp or alias:
+            domains_out[dk] = {"group": grp, "alias": alias}
+    return {"groups": groups_out, "domains": domains_out}
+
+
+def _load_domain_prefs() -> dict:
+    if not DOMAIN_PREFS_PATH.is_file():
+        return {"groups": [], "domains": {}}
+    try:
+        raw = json.loads(DOMAIN_PREFS_PATH.read_text(encoding="utf-8"))
+        return _normalize_domain_prefs(raw)
+    except Exception:
+        return {"groups": [], "domains": {}}
+
+
+def _save_domain_prefs(raw: dict) -> dict:
+    import os
+    import tempfile
+
+    norm = _normalize_domain_prefs(raw)
+    DOMAIN_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix="domain_prefs_", suffix=".tmp", dir=str(DOMAIN_PREFS_PATH.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(norm, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, DOMAIN_PREFS_PATH)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    return norm
+
+
+@app.get("/api/domains/prefs")
+def api_get_domain_prefs():
+    return _load_domain_prefs()
+
+
+@app.put("/api/domains/prefs")
+async def api_put_domain_prefs(request: Request):
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}")
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Payload must be a JSON object")
+    saved = _save_domain_prefs(body)
+    return saved
+
+
+@app.get("/api/build")
+def api_build():
+    """Return running backend build marker so stale server processes are detected by the UI."""
+    return {"build": APP_BUILD, "image_protocol": IMAGE_PROTOCOL}
+
+
 @app.get("/api/domains")
 def api_domains():
     domains = list_available_domains()
     default_dom = DEFAULT_DOMAIN if DEFAULT_DOMAIN in domains else (domains[0] if domains else "")
     items = [_get_domain_info_obj(dom) for dom in domains]
-    return {"default": default_dom, "domains": domains, "items": items}
+    return {"default": default_dom, "domains": domains, "items": items, "prefs": _load_domain_prefs()}
 
 
 def _read_er_md_text(domain_dir: Path, meta: dict) -> str:
     """Safely read optional relative er_md file inside domain_dir."""
     ref = str(meta.get("er_md") or "").strip()
+    if not ref:
+        return ""
+    rel = ref[3:] if ref.startswith("../assets/") else ref
+    try:
+        import domain_inspector as di
+
+        target = di.safe_resolve_domain_path(domain_dir, rel)
+        if target.is_file():
+            return target.read_text(encoding="utf-8", errors="ignore").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _read_ms_md_text(domain_dir: Path, meta: dict) -> str:
+    """Safely read optional relative ms_md file inside domain_dir."""
+    ref = str(meta.get("ms_md") or "").strip()
     if not ref:
         return ""
     rel = ref[3:] if ref.startswith("../assets/") else ref
@@ -670,10 +932,10 @@ async def api_create_domain_question(
     if "multipart/form-data" in ctype:
         form = await request.form()
         raw_id = str(form.get("id") or "").strip()
-        source = str(form.get("source") or "").strip()
+        source = str(form.get("source") or "").strip().lower()
         primary_syllabus = str(form.get("primary_syllabus") or "").strip()
-        body_md = str(form.get("body_md") or "").strip()
-        er_text = str(form.get("er_text") or "").strip()
+        body_md = str(form.get("body_md") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        er_text = str(form.get("er_text") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
         overwrite = str(form.get("overwrite") or "").lower() in {"1", "true", "yes"}
         facets_raw = str(form.get("facets_json") or "").strip()
         if facets_raw:
@@ -694,10 +956,10 @@ async def api_create_domain_question(
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="Invalid JSON body.")
         raw_id = str(payload.get("id") or "").strip()
-        source = str(payload.get("source") or "").strip()
+        source = str(payload.get("source") or "").strip().lower()
         primary_syllabus = str(payload.get("primary_syllabus") or "").strip()
-        body_md = str(payload.get("body_md") or "").strip()
-        er_text = str(payload.get("er_text") or "").strip()
+        body_md = str(payload.get("body_md") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        er_text = str(payload.get("er_text") or "").replace("\r\n", "\n").replace("\r", "\n").strip()
         overwrite = bool(payload.get("overwrite", False))
         if isinstance(payload.get("facets"), dict):
             facets_in = payload["facets"]
@@ -736,19 +998,37 @@ async def api_create_domain_question(
 
     allowed_exts = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
     saved_q_imgs: list[str] = []
+    q_token_map: dict[str, str] = {}
+    q_tokens_in: list[str] = []
+    if "multipart/form-data" in ctype:
+        try:
+            q_tokens_in = json.loads(str(form.get("q_image_tokens_json") or "[]"))
+        except Exception:
+            q_tokens_in = []
     if q_images:
-        qc_dir = di.safe_resolve_domain_path(dom_dir, "assets/q_crops")
+        qc_dir = di.safe_resolve_domain_path(dom_dir, "assets/figures")
         qc_dir.mkdir(parents=True, exist_ok=True)
         for idx, (fname, data) in enumerate(q_images, start=1):
             ext = Path(fname).suffix.lower()
             if ext not in allowed_exts:
                 ext = ".png"
-            out_name = f"{qid}{ext}" if idx == 1 else f"{qid}_{idx}{ext}"
-            out_file = di.safe_resolve_domain_path(dom_dir, f"assets/q_crops/{out_name}")
+            out_name = _next_unique_asset_name(qc_dir, qid, ext)
+            out_file = di.safe_resolve_domain_path(dom_dir, f"assets/figures/{out_name}")
             out_file.write_bytes(data)
-            saved_q_imgs.append(f"../assets/q_crops/{out_name}")
+            rel_ref = f"../assets/figures/{out_name}"
+            saved_q_imgs.append(rel_ref)
+            if idx - 1 < len(q_tokens_in) and q_tokens_in[idx - 1]:
+                q_token_map[str(q_tokens_in[idx - 1])] = rel_ref
 
     saved_er_imgs: list[str] = []
+    er_token_map: dict[str, str] = {}
+    er_tokens_in: list[str] = []
+    if "multipart/form-data" in ctype:
+        try:
+            er_tokens_in = json.loads(str(form.get("er_image_tokens_json") or "[]"))
+        except Exception:
+            er_tokens_in = []
+    saved_er_imgs_inline_refs: dict[str, str] = {}
     if er_images:
         ec_dir = di.safe_resolve_domain_path(dom_dir, "assets/er_crops")
         ec_dir.mkdir(parents=True, exist_ok=True)
@@ -756,10 +1036,15 @@ async def api_create_domain_question(
             ext = Path(fname).suffix.lower()
             if ext not in allowed_exts:
                 ext = ".png"
-            out_name = f"{qid}{ext}" if idx == 1 else f"{qid}_{idx}{ext}"
+            out_name = _next_unique_asset_name(ec_dir, qid, ext)
             out_file = di.safe_resolve_domain_path(dom_dir, f"assets/er_crops/{out_name}")
             out_file.write_bytes(data)
-            saved_er_imgs.append(f"assets/er_crops/{out_name}")
+            er_rel_meta = f"assets/er_crops/{out_name}"
+            er_rel_md = f"../assets/er_crops/{out_name}"
+            saved_er_imgs.append(er_rel_meta)
+            saved_er_imgs_inline_refs[er_rel_meta] = er_rel_md
+            if idx - 1 < len(er_tokens_in) and er_tokens_in[idx - 1]:
+                er_token_map[str(er_tokens_in[idx - 1])] = er_rel_md
 
     meta_out: dict[str, Any] = {"id": qid}
     if source:
@@ -778,34 +1063,45 @@ async def api_create_domain_question(
         meta_out["primary_syllabus"] = primary_syllabus
         meta_out["syllabus"] = [primary_syllabus]
 
-    if er_text:
+    final_er_text, unresolved_er = _finalize_md_images(er_text, er_token_map, [], [])
+    if final_er_text:
         er_md_dir = di.safe_resolve_domain_path(dom_dir, "assets/er_md")
         er_md_dir.mkdir(parents=True, exist_ok=True)
         er_md_rel = f"assets/er_md/{qid}.md"
         er_md_path = di.safe_resolve_domain_path(dom_dir, er_md_rel)
-        er_md_path.write_text(er_text.strip() + "\n", encoding="utf-8")
+        er_md_path.write_text(final_er_text.strip() + "\n", encoding="utf-8", newline="\n")
         meta_out["er_md"] = er_md_rel
 
-    if saved_er_imgs:
-        meta_out["er_crops"] = saved_er_imgs
+    non_inline_er_imgs = [
+        rel_meta
+        for rel_meta in saved_er_imgs
+        if saved_er_imgs_inline_refs.get(rel_meta, "") not in final_er_text
+    ]
+    if non_inline_er_imgs:
+        meta_out["er_crops"] = non_inline_er_imgs
 
-    final_body = body_md
-    for rel_img in saved_q_imgs:
-        if rel_img not in final_body:
-            img_md = f"![Question figure]({rel_img})"
-            final_body = (img_md + "\n\n" + final_body).strip() if final_body else img_md
+    anchor_lines = _get_template_anchor_lines(profile)
+    fallback_q_imgs = [
+        rel_img
+        for rel_img in saved_q_imgs
+        if not any(mapped == rel_img and f"pending:{tok}" in body_md for tok, mapped in q_token_map.items())
+    ]
+    final_body, unresolved_body = _finalize_md_images(body_md, q_token_map, fallback_q_imgs, anchor_lines)
+    unresolved_tokens = unresolved_body + unresolved_er
 
     fm_yaml = _yaml.safe_dump(meta_out, sort_keys=False, allow_unicode=True).strip()
-    md_path.write_text(f"---\n{fm_yaml}\n---\n\n{final_body}\n", encoding="utf-8")
+    md_path.write_text(f"---\n{fm_yaml}\n---\n\n{final_body}\n", encoding="utf-8", newline="\n")
 
     # Immediately rebuild index & cached profile so the new question is live
     new_profile = di.ensure_domain_ready(domain, force_rebuild=True)
     return {
         "ok": True,
+        "image_protocol": IMAGE_PROTOCOL,
+        "unresolved_tokens": unresolved_tokens,
         "domain": domain,
         "id": qid,
         "path": f"bank/{qid}.md",
-        "has_er": bool(er_text or saved_er_imgs),
+        "has_er": bool(final_er_text or non_inline_er_imgs),
         "er_md": meta_out.get("er_md"),
         "er_crops": meta_out.get("er_crops") or [],
         "q_images": saved_q_imgs,
@@ -845,6 +1141,7 @@ def api_domains_rescan():
         "default": default_dom,
         "domains": valid_domains,
         "items": items,
+        "prefs": _load_domain_prefs(),
         "refreshed": refreshed,
         "warnings": warnings,
     }
@@ -1165,33 +1462,162 @@ def api_domain_schema(domain: str | None = None):
     }
 
 
-@app.patch("/api/question_meta")
-def api_patch_question_meta(req: QuestionMetaPatchRequest):
-    import os
+def _cleanup_unreferenced_asset(dom_dir: Path, rel_ref: str) -> bool:
+    """Delete an asset file under dom_dir/assets/ ONLY if no bank/*.md in that domain references it."""
+    import domain_inspector as di
 
-    dom, paths = resolve_domain(req.domain)
-    md_path = paths["bank"] / f"{req.qid}.md"
+    raw = str(rel_ref or "").strip().replace("\\", "/")
+    if not raw:
+        return False
+    rel = raw[3:] if raw.startswith("../assets/") else raw
+    if not rel.startswith("assets/"):
+        return False
+    try:
+        target = di.safe_resolve_domain_path(dom_dir, rel)
+    except ValueError:
+        return False
+    if not target.is_file():
+        return False
+    fname = target.name
+    bank_dir = dom_dir / "bank"
+    if bank_dir.is_dir():
+        for md in bank_dir.glob("*.md"):
+            try:
+                txt = md.read_text(encoding="utf-8", errors="ignore")
+                if fname in txt:
+                    return False
+            except Exception:
+                return False
+    try:
+        target.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _next_unique_asset_name(target_dir: Path, qid: str, ext: str) -> str:
+    cand = f"{qid}{ext}"
+    if not (target_dir / cand).exists():
+        return cand
+    n = 2
+    while (target_dir / f"{qid}_{n}{ext}").exists():
+        n += 1
+    return f"{qid}_{n}{ext}"
+
+
+@app.patch("/api/question_meta")
+async def api_patch_question_meta(request: Request):
+    import os
+    import domain_inspector as di
+
+    ctype = (request.headers.get("content-type") or "").lower()
+    raw_dom = ""
+    raw_qid = ""
+    primary_syllabus: str | None = None
+    secondary_syllabus: list[str] | None = None
+    answer: str | None = None
+    out_of_spec: bool | None = None
+    source: str | None = None
+    topic: str | None = None
+    body_md: str | None = None
+    ms_md: str | None = None
+    er_md: str | None = None
+    removed_q_images: list[str] = []
+    removed_er_images: list[str] = []
+    q_images_in: list[tuple[str, bytes]] = []
+    er_images_in: list[tuple[str, bytes]] = []
+
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        raw_dom = str(form.get("domain") or "").strip()
+        raw_qid = str(form.get("qid") or "").strip()
+        if "primary_syllabus" in form:
+            primary_syllabus = str(form.get("primary_syllabus") or "")
+        if "secondary_syllabus_json" in form:
+            try:
+                parsed_sec = json.loads(str(form.get("secondary_syllabus_json") or "[]"))
+                if isinstance(parsed_sec, list):
+                    secondary_syllabus = [str(x) for x in parsed_sec]
+            except Exception:
+                pass
+        if "answer" in form:
+            answer = str(form.get("answer") or "")
+        if "out_of_spec" in form:
+            out_of_spec = str(form.get("out_of_spec") or "").lower() in {"1", "true", "yes"}
+        if "source" in form:
+            source = str(form.get("source") or "")
+        if "topic" in form:
+            topic = str(form.get("topic") or "")
+        if "body_md" in form:
+            body_md = str(form.get("body_md") or "")
+        if "ms_md" in form:
+            ms_md = str(form.get("ms_md") or "")
+        if "er_md" in form:
+            er_md = str(form.get("er_md") or "")
+        if "removed_q_images_json" in form:
+            try:
+                rq = json.loads(str(form.get("removed_q_images_json") or "[]"))
+                if isinstance(rq, list):
+                    removed_q_images = [str(x).strip() for x in rq if str(x).strip()]
+            except Exception:
+                pass
+        if "removed_er_images_json" in form:
+            try:
+                re_l = json.loads(str(form.get("removed_er_images_json") or "[]"))
+                if isinstance(re_l, list):
+                    removed_er_images = [str(x).strip() for x in re_l if str(x).strip()]
+            except Exception:
+                pass
+        for field_name, bucket in (("q_image", q_images_in), ("q_images", q_images_in), ("er_image", er_images_in), ("er_images", er_images_in)):
+            for up in form.getlist(field_name):
+                if hasattr(up, "read") and getattr(up, "filename", ""):
+                    data = await up.read()
+                    if data:
+                        bucket.append((str(up.filename), data))
+    else:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Invalid JSON body.")
+        req = QuestionMetaPatchRequest(**payload)
+        raw_dom = req.domain
+        raw_qid = req.qid
+        primary_syllabus = req.primary_syllabus
+        secondary_syllabus = req.secondary_syllabus
+        answer = req.answer
+        out_of_spec = req.out_of_spec
+        source = req.source
+        topic = req.topic
+        body_md = req.body_md
+        ms_md = req.ms_md
+        er_md = req.er_md
+
+    dom, paths = resolve_domain(raw_dom)
+    dom_dir = paths["domain"]
+    md_path = di.safe_resolve_domain_path(dom_dir, f"bank/{raw_qid}.md")
     if not md_path.is_file():
-        raise HTTPException(status_code=404, detail=f"Question not found: {req.qid}")
+        raise HTTPException(status_code=404, detail=f"Question not found: {raw_qid}")
 
     sch = me.load_schema(dom)
     fmt_type = str(sch.get("format_type") or "mcq")
     skip_syl = bool(sch.get("skip_syllabus"))
 
     raw = md_path.read_text(encoding="utf-8")
-    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n(.*)$", raw, re.DOTALL)
+    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?(.*)$", raw, re.DOTALL)
     if not m:
-        raise HTTPException(status_code=500, detail=f"Invalid YAML frontmatter in {req.qid}.md")
+        raise HTTPException(status_code=500, detail=f"Invalid YAML frontmatter in {raw_qid}.md")
     meta = yaml.safe_load(m.group(1)) or {}
     body = m.group(2)
 
-    if not skip_syl:
+    has_locked_crop = any(bool(meta.get(k)) for k in ("crop", "crops", "q_crop", "q_crops", "part_crops", "stem_crops"))
+
+    if not skip_syl and (primary_syllabus is not None or secondary_syllabus is not None):
         valid_codes, _ = _get_domain_syllabus_items(dom)
-        prim = (req.primary_syllabus or "").strip()
+        prim = (primary_syllabus if primary_syllabus is not None else str(meta.get("primary_syllabus") or "")).strip()
         if not prim or prim not in valid_codes:
             raise HTTPException(status_code=400, detail=f"Invalid primary_syllabus '{prim}' for domain {dom}.")
+        sec_src = secondary_syllabus if secondary_syllabus is not None else (meta.get("secondary_syllabus") or [])
         sec_list: list[str] = []
-        for s in (req.secondary_syllabus or []):
+        for s in sec_src:
             cs = str(s).strip()
             if not cs or cs == prim:
                 continue
@@ -1203,17 +1629,158 @@ def api_patch_question_meta(req: QuestionMetaPatchRequest):
         meta["primary_syllabus"] = prim
         meta["secondary_syllabus"] = sec_list
 
-    if req.answer is not None and fmt_type != "structured":
-        ans = req.answer.strip().upper()
+    if answer is not None and fmt_type != "structured":
+        ans = answer.strip().upper()
         if ans:
             parts = [p.strip() for p in ans.split("/") if p.strip()]
-            allowed = set("ABCDEFGH")
-            if not parts or any(len(p) != 1 or p not in allowed for p in parts):
-                raise HTTPException(status_code=400, detail=f"Invalid answer key '{req.answer}' for {dom}.")
+            dom_prof = _get_domain_info_obj(dom).get("profile") or {}
+            dom_opts = dom_prof.get("options")
+            allowed = {str(x).strip().upper() for x in dom_opts if str(x).strip()} if isinstance(dom_opts, list) and dom_opts else set("ABCDEFGH")
+            if not parts or any(p not in allowed for p in parts):
+                raise HTTPException(status_code=400, detail=f"Invalid answer key '{answer}' for {dom}.")
             meta["answer"] = "/".join(parts)
+        else:
+            meta.pop("answer", None)
 
-    if req.out_of_spec is not None:
-        meta["out_of_spec"] = bool(req.out_of_spec)
+    if out_of_spec is not None:
+        meta["out_of_spec"] = bool(out_of_spec)
+
+    if source is not None:
+        sv = source.strip().lower()
+        if sv:
+            meta["source"] = sv
+        else:
+            meta.pop("source", None)
+
+    if topic is not None:
+        tv = topic.strip()
+        if tv:
+            meta["topic"] = tv
+        else:
+            meta.pop("topic", None)
+
+    def _norm_nl(s: str) -> str:
+        return s.replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
+
+    if body_md is not None and not has_locked_crop:
+        clean_body = _norm_nl(body_md).strip()
+        body = f"\n{clean_body}\n" if clean_body else "\n"
+
+    # Handle prompt image removals & additions (pure-Markdown items only)
+    allowed_exts = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}
+    to_cleanup_after_save: list[str] = []
+    unresolved_tokens: list[str] = []
+    if not has_locked_crop and (removed_q_images or q_images_in or (body_md is not None and "pending:" in body_md)):
+        cur_body = _norm_nl(body).strip()
+        for rem in removed_q_images:
+            rem_norm = rem.replace("\\", "/")
+            rem_name = Path(rem_norm).name
+            cur_body = re.sub(
+                rf"(?m)^[ \t]*!\[[^\]]*\]\([^)]*{re.escape(rem_name)}\)[ \t]*\n?",
+                "",
+                cur_body,
+            )
+            to_cleanup_after_save.append(rem_norm)
+        cur_body = re.sub(r"\n{3,}", "\n\n", cur_body).strip()
+        q_token_map_patch: dict[str, str] = {}
+        fallback_q_patch: list[str] = []
+        if q_images_in:
+            qc_dir = di.safe_resolve_domain_path(dom_dir, "assets/figures")
+            qc_dir.mkdir(parents=True, exist_ok=True)
+            q_tokens_in: list[str] = []
+            if "multipart/form-data" in ctype:
+                try:
+                    q_tokens_in = json.loads(str(form.get("q_image_tokens_json") or "[]"))
+                except Exception:
+                    q_tokens_in = []
+            for idx, (fname, data) in enumerate(q_images_in):
+                ext = Path(fname).suffix.lower()
+                if ext not in allowed_exts:
+                    ext = ".png"
+                out_name = _next_unique_asset_name(qc_dir, raw_qid, ext)
+                out_file = di.safe_resolve_domain_path(dom_dir, f"assets/figures/{out_name}")
+                out_file.write_bytes(data)
+                rel_ref = f"../assets/figures/{out_name}"
+                tok = str(q_tokens_in[idx]) if idx < len(q_tokens_in) else ""
+                if tok and f"pending:{tok}" in cur_body:
+                    q_token_map_patch[tok] = rel_ref
+                else:
+                    fallback_q_patch.append(rel_ref)
+        anchor_lines_patch = _get_template_anchor_lines(di.load_cached_profile(dom, domains_root=PROJECT_ROOT / "domains"))
+        cur_body, unres_body = _finalize_md_images(cur_body, q_token_map_patch, fallback_q_patch, anchor_lines_patch)
+        unresolved_tokens.extend(unres_body)
+        body = f"\n{cur_body}\n" if cur_body else "\n"
+
+    # Handle ER screenshot removals & additions (and resolve inline ER image tokens)
+    er_token_map_patch: dict[str, str] = {}
+    if removed_er_images or er_images_in:
+        cur_er_list = [str(x).strip() for x in (meta.get("er_crops") or []) if isinstance(x, str) and str(x).strip()]
+        if removed_er_images:
+            rem_names = {Path(r.replace("\\", "/")).name for r in removed_er_images}
+            new_er_list = []
+            for entry in cur_er_list:
+                if Path(entry.replace("\\", "/")).name in rem_names:
+                    to_cleanup_after_save.append(entry)
+                else:
+                    new_er_list.append(entry)
+            cur_er_list = new_er_list
+            for r in removed_er_images:
+                to_cleanup_after_save.append(r)
+        if er_images_in:
+            er_tokens_in_patch: list[str] = []
+            if "multipart/form-data" in ctype:
+                try:
+                    er_tokens_in_patch = json.loads(str(form.get("er_image_tokens_json") or "[]"))
+                except Exception:
+                    er_tokens_in_patch = []
+            ec_dir = di.safe_resolve_domain_path(dom_dir, "assets/er_crops")
+            ec_dir.mkdir(parents=True, exist_ok=True)
+            for idx, (fname, data) in enumerate(er_images_in):
+                ext = Path(fname).suffix.lower()
+                if ext not in allowed_exts:
+                    ext = ".png"
+                out_name = _next_unique_asset_name(ec_dir, raw_qid, ext)
+                out_file = di.safe_resolve_domain_path(dom_dir, f"assets/er_crops/{out_name}")
+                out_file.write_bytes(data)
+                er_rel_meta = f"assets/er_crops/{out_name}"
+                er_rel_md = f"../assets/er_crops/{out_name}"
+                tok = str(er_tokens_in_patch[idx]) if idx < len(er_tokens_in_patch) else ""
+                placed_inline = bool(tok and er_md is not None and f"pending:{tok}" in _norm_nl(er_md))
+                if placed_inline:
+                    er_token_map_patch[tok] = er_rel_md
+                else:
+                    cur_er_list.append(er_rel_meta)
+        if cur_er_list:
+            meta["er_crops"] = cur_er_list
+        else:
+            meta.pop("er_crops", None)
+
+    if er_md is not None:
+        clean_er = _norm_nl(er_md).strip()
+        if clean_er:
+            clean_er, unres_er = _finalize_md_images(clean_er, er_token_map_patch, [], [])
+            unresolved_tokens.extend(unres_er)
+        if clean_er:
+            er_rel = str(meta.get("er_md") or f"assets/er_md/{raw_qid}.md").strip()
+            er_rel = er_rel[3:] if er_rel.startswith("../assets/") else er_rel
+            er_target = di.safe_resolve_domain_path(dom_dir, er_rel)
+            er_target.parent.mkdir(parents=True, exist_ok=True)
+            er_target.write_text(clean_er + "\n", encoding="utf-8", newline="\n")
+            meta["er_md"] = er_rel
+        else:
+            meta.pop("er_md", None)
+
+    if ms_md is not None:
+        clean_ms = _norm_nl(ms_md).strip()
+        if clean_ms:
+            ms_rel = str(meta.get("ms_md") or f"assets/ms_md/{raw_qid}.md").strip()
+            ms_rel = ms_rel[3:] if ms_rel.startswith("../assets/") else ms_rel
+            ms_target = di.safe_resolve_domain_path(dom_dir, ms_rel)
+            ms_target.parent.mkdir(parents=True, exist_ok=True)
+            ms_target.write_text(clean_ms + "\n", encoding="utf-8", newline="\n")
+            meta["ms_md"] = ms_rel
+        else:
+            meta.pop("ms_md", None)
 
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
     meta["manual_verified"] = True
@@ -1221,16 +1788,35 @@ def api_patch_question_meta(req: QuestionMetaPatchRequest):
 
     yaml_str = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True, default_flow_style=False).strip()
     tmp_path = md_path.with_suffix(".md.tmp")
-    tmp_path.write_text(f"---\n{yaml_str}\n---\n{body}", encoding="utf-8")
+    tmp_path.write_text(f"---\n{yaml_str}\n---{body if body.startswith(chr(10)) else chr(10) + body}", encoding="utf-8", newline="\n")
     os.replace(tmp_path, md_path)
 
-    me.update_question_in_index(dom, req.qid, meta)
+    # Clean up unreferenced deleted asset files strictly after bank/<qid>.md is updated
+    for rel_cand in dict.fromkeys(to_cleanup_after_save):
+        _cleanup_unreferenced_asset(dom_dir, rel_cand)
+
+    me.update_question_in_index(dom, raw_qid, meta)
+    try:
+        di.inspect_domain(dom, domains_root=PROJECT_ROOT / "domains", write_cache=True)
+    except Exception:
+        pass
+    has_er_now = bool(meta.get("er_md") or meta.get("er_crops") or (paths["assets"] / "er_crops" / f"{raw_qid}.png").is_file())
+    has_ms_now = bool(meta.get("ms_md") or (paths["assets"] / "ms_crops" / f"{raw_qid}.png").is_file())
     return {
         "ok": True,
+        "image_protocol": IMAGE_PROTOCOL,
+        "unresolved_tokens": unresolved_tokens,
         "domain": dom,
-        "qid": req.qid,
+        "qid": raw_qid,
         "syllabus": meta.get("syllabus") or [],
         "answer": str(meta.get("answer") or ""),
+        "source": str(meta.get("source") or ""),
+        "topic": str(meta.get("topic") or ""),
+        "has_er": has_er_now,
+        "has_ms": has_ms_now,
+        "er_md": meta.get("er_md"),
+        "er_crops": meta.get("er_crops") or [],
+        "ms_md": meta.get("ms_md"),
         "out_of_spec": bool(meta.get("out_of_spec")),
         "manual_verified": True,
         "manual_verified_at": now_iso,
@@ -1345,25 +1931,48 @@ def api_paper_questions(req: PaperQuestionsRequest, domain: str | None = None):
 
 
 @app.get("/api/topic_counts")
-def api_topic_counts(domain: str | None = None, series: str | None = None, include_tmua: str | None = None, overlays: str | None = None):
+def api_topic_counts(
+    domain: str | None = None,
+    series: str | None = None,
+    include_tmua: str | None = None,
+    overlays: str | None = None,
+    primary_only: bool = False,
+    facets: str | None = None,
+):
     dom, paths = resolve_domain(domain)
-    res = me.get_topic_counts(dom, series=series)
+    active_facets: dict[str, list[str]] = {}
+    if facets:
+        try:
+            parsed_f = json.loads(facets)
+            if isinstance(parsed_f, dict):
+                for k, v in parsed_f.items():
+                    ks = str(k).strip()
+                    if not re.match(r"^[a-zA-Z0-9_]+$", ks) or v is None:
+                        continue
+                    vals = [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else ([str(v).strip()] if str(v).strip() else [])
+                    if vals:
+                        active_facets[ks] = vals
+        except Exception:
+            active_facets = {}
+    res = me.get_topic_counts(dom, series=series, primary_only=primary_only, facets=active_facets or None)
     stats_map = _get_attempt_stats_map(dom)
     index = me.load_index(dom)
     all_questions = index.get("questions", [])
     questions = [q for q in all_questions if me._matches_series(q, series)] if series else all_questions
+    if active_facets:
+        sg = me.get_source_filter_groups(dom) if "source" in active_facets else None
+        questions = [q for q in questions if me._matches_facets(q, active_facets, source_groups=sg)]
     unseen_qs = [q for q in questions if stats_map.get(q["id"], {}).get("total_attempts", 0) == 0]
     counts = res.get("counts", {})
     unseen_counts: dict[str, int] = {}
     for code in counts:
         unseen_counts[code] = sum(
-            1
-            for q in unseen_qs
-            if any(s == code or s.startswith(code + ".") for s in (q.get("syllabus") or []))
+            1 for q in unseen_qs if me._question_matches_topic(q, code, primary_only=primary_only)
         )
     res["total_unseen"] = len(unseen_qs)
     res["unseen_counts"] = unseen_counts
-    res["unseen_unclassified"] = sum(1 for q in unseen_qs if not (q.get("syllabus") or []))
+    res["unseen_unclassified"] = sum(1 for q in unseen_qs if not me._get_question_primary_tag(q))
+    res["primary_only"] = bool(primary_only)
 
     active_ovs = _resolve_active_overlays(dom, overlays_param=overlays, include_tmua=include_tmua)
     if active_ovs:
@@ -1401,7 +2010,7 @@ def api_topic_counts(domain: str | None = None, series: str | None = None, inclu
                 for code in list(counts.keys()):
                     if code == tid or code == gid:
                         continue
-                    if any(s == code or s.startswith(code + ".") for s in (q.get("syllabus") or [])):
+                    if me._question_matches_topic(q, code, primary_only=primary_only):
                         counts[code] += 1
                         if is_u:
                             unseen_counts[code] += 1
@@ -1473,16 +2082,24 @@ def _get_attempt_stats_map(domain: str) -> dict[str, dict]:
 
 
 def _dedupe_by_also_in(
-    candidates: list[dict], index_by_dom: dict[str, dict[str, dict]], default_dom: str = ""
+    candidates: list[dict],
+    index_by_dom: dict[str, dict[str, dict]],
+    default_dom: str = "",
+    series_values: set[str] | None = None,
 ) -> list[dict]:
-    """Deduplicate candidates within a single paper by id and also_in aliases."""
+    """Deduplicate candidates within a single paper by id and also_in question-ID aliases."""
     seen_ids: set[str] = set()
+    skip_series = series_values or set()
     out: list[dict] = []
     for q in candidates:
         qid = str(q["id"])
         q_dom = str(q.get("domain") or default_dom)
         meta = index_by_dom.get(q_dom, {}).get(qid, q)
-        aliases = [str(a) for a in (meta.get("also_in") or q.get("also_in") or []) if str(a)]
+        aliases = [
+            str(a)
+            for a in (meta.get("also_in") or q.get("also_in") or [])
+            if str(a) and str(a) not in skip_series
+        ]
         if qid in seen_ids or any(a in seen_ids for a in aliases):
             continue
         seen_ids.add(qid)
@@ -1563,11 +2180,14 @@ def _enrich_query_results(
                 if (stats_by_dom is not None and d in stats_by_dom)
                 else (stats_map if (stats_map is not None and d == domain) else _get_attempt_stats_map(d))
             )
+            import domain_inspector as di
             dom_ctx[d] = {
                 "paths": p,
                 "fmt_type": str(sch.get("format_type") or "mcq"),
+                "render_mode": str(di.ensure_domain_ready(d).get("effective_render_mode") or "vector_pdf"),
                 "er_lbl": _get_er_label(d),
                 "bm_map": me.get_bookmark_map(d),
+                "saved_ids": me.get_saved_id_set(d),
                 "stats_map": sm,
             }
         return dom_ctx[d]
@@ -1577,7 +2197,11 @@ def _enrich_query_results(
         qid = item["id"]
         item_dom = str(item.get("domain") or domain)
         c = _ctx(item_dom)
-        rendered = render_question(qid, idx, img_prefix=f"/assets/{item_dom}/", domain=item_dom, include_er=False)
+        try:
+            rendered = render_question(qid, len(enriched) + 1, img_prefix=f"/assets/{item_dom}/", domain=item_dom, include_er=False)
+        except KeyError:
+            # Skip stale index entries whose bank/<qid>.md was removed or moved before rescan
+            continue
         meta = rendered["meta"]
         st = c["stats_map"].get(qid, {})
         parent_qid = str(meta.get("parent_qid") or item.get("parent_qid") or qid)
@@ -1592,12 +2216,16 @@ def _enrich_query_results(
         er_file = c["paths"]["assets"] / "er_crops" / f"{er_qid}.png"
         has_ms = ms_file.is_file()
         has_er = er_file.is_file()
+        has_locked_crop = any(bool(meta.get(k) or item.get(k)) for k in ("crop", "crops", "q_crop", "q_crops", "part_crops", "stem_crops"))
+        has_q_crop = (c["render_mode"] != "markdown" or has_locked_crop) and (c["paths"]["assets"] / "q_crops" / f"{qid}.png").is_file()
         rec = {
             "id": qid,
             "parent_qid": parent_qid,
             "part": part_lbl,
             "domain": item_dom,
             "format_type": c["fmt_type"],
+            "effective_render_mode": c["render_mode"],
+            "has_q_crop": has_q_crop,
             "syllabus": item.get("syllabus", []),
             "format": item.get("format", []),
             "year": item.get("year"),
@@ -1613,14 +2241,14 @@ def _enrich_query_results(
             "out_of_spec": bool(meta.get("out_of_spec")),
             "has_stem": has_stem,
             "stem_img_url": f"/assets/{item_dom}/q_crops/{parent_qid}_stem.png" if has_stem else None,
-            "q_img_url": f"/assets/{item_dom}/q_crops/{qid}.png",
+            "q_img_url": f"/assets/{item_dom}/q_crops/{qid}.png" if has_q_crop else None,
             "has_ms": has_ms,
             "ms_scope": ms_scope,
             "ms_img_url": f"/assets/{item_dom}/ms_crops/{ms_qid}.png" if has_ms else None,
             "has_er": has_er,
             "er_img_url": f"/assets/{item_dom}/er_crops/{er_qid}.png" if has_er else None,
             "er_label": c["er_lbl"] if has_er else None,
-            "bookmarked": qid in c["bm_map"],
+            "bookmarked": qid in c["saved_ids"],
             "note": c["bm_map"].get(qid, ""),
             "attempts": st.get("total_attempts", 0),
             "last_correct": st.get("last_correct"),
@@ -1630,6 +2258,66 @@ def _enrich_query_results(
             rec["virtual_source"] = item["virtual_source"]
         enriched.append(rec)
     return enriched
+
+
+def _resolve_saved_thumb_info(dom: str, qid: str) -> tuple[bool, str | None, str]:
+    """Return (has_img, img_url_or_None, plain_prompt_snippet) without emitting broken crop URLs."""
+    dom_dir = PROJECT_ROOT / "domains" / dom
+    try:
+        import domain_inspector as di
+        render_mode = str(di.ensure_domain_ready(dom).get("effective_render_mode") or "vector_pdf")
+    except Exception:
+        render_mode = "vector_pdf"
+    md_path = dom_dir / "bank" / f"{qid}.md"
+    meta: dict = {}
+    raw_body = ""
+    if md_path.is_file():
+        try:
+            meta, raw_body = me.parse_question_md(md_path)
+        except Exception:
+            meta, raw_body = {}, ""
+    has_locked_crop = any(bool(meta.get(k)) for k in ("crop", "crops", "q_crop", "q_crops", "part_crops", "stem_crops"))
+    crop_file = dom_dir / "assets" / "q_crops" / f"{qid}.png"
+    if (render_mode != "markdown" or has_locked_crop) and crop_file.is_file():
+        return True, f"/assets/{dom}/q_crops/{qid}.png", ""
+
+    if not raw_body:
+        return False, None, ""
+
+    body = raw_body.replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
+    # Check if body embeds a real image under ../assets/
+    img_url: str | None = None
+    for m_img in re.finditer(r"!\[[^\]]*\]\(\.\./assets/([^)]+)\)", body):
+        rel_sub = m_img.group(1).strip().replace("\\", "/").lstrip("/")
+        cand = (dom_dir / "assets" / rel_sub).resolve()
+        if cand.is_relative_to((dom_dir / "assets").resolve()) and cand.is_file():
+            img_url = f"/assets/{dom}/{rel_sub}"
+            break
+
+    # Build clean snippet stripping boilerplate lines & markdown syntax
+    cleaned_lines: list[str] = []
+    for ln in body.split("\n"):
+        t = re.sub(r"^>+\s*", "", ln).strip()
+        if not t:
+            continue
+        if re.match(r"^!\[[^\]]*\]\([^)]+\)$", t):
+            continue
+        if re.match(r"^you should spend about\s+\d+\s+minutes? on this task\.?$", t, re.I):
+            continue
+        if re.match(r"^write about the following topic[:.]?$", t, re.I):
+            continue
+        if re.match(r"^give reasons for your answer and include any relevant examples", t, re.I):
+            continue
+        if re.match(r"^write at least\s+\d+\s+words\.?$", t, re.I):
+            continue
+        t = re.sub(r"\*{1,3}([^*]+)\*{1,3}", r"\1", t)
+        t = re.sub(r"`([^`]+)`", r"\1", t)
+        t = re.sub(r"^#+\s*", "", t)
+        cleaned_lines.append(t)
+    snippet = re.sub(r"\s+", " ", " ".join(cleaned_lines)).strip()
+    if len(snippet) > 180:
+        snippet = snippet[:177].rstrip() + "..."
+    return bool(img_url), img_url, snippet
 
 
 @app.get("/api/bookmarks")
@@ -1671,9 +2359,11 @@ def api_get_bookmarks(domain: str | None = None, scope: str = "saved"):
             syl = [str(s) for s in (q_meta.get("syllabus") or [])]
             parent_qid = str(q_meta.get("parent_qid") or qid)
             has_stem = bool(q_meta.get("stem_crops")) and (PROJECT_ROOT / "domains" / dom / "assets" / "q_crops" / f"{parent_qid}_stem.png").is_file()
+            has_img, thumb_url, snippet_txt = _resolve_saved_thumb_info(dom, qid)
             all_items.append(
                 {
                     **bm,
+                    "updated_at": bm.get("updated_at") or bm.get("created_at") or "",
                     "is_saved": is_saved,
                     "domain": dom,
                     "domain_name": dom_name,
@@ -1686,8 +2376,10 @@ def api_get_bookmarks(domain: str | None = None, scope: str = "saved"):
                     "out_of_spec": bool(q_meta.get("out_of_spec")),
                     "choices_count": int(q_meta.get("choices_count") or 4),
                     "has_stem": has_stem,
+                    "has_q_crop": has_img,
                     "stem_img_url": f"/assets/{dom}/q_crops/{parent_qid}_stem.png" if has_stem else None,
-                    "img_url": f"/assets/{dom}/q_crops/{qid}.png",
+                    "img_url": thumb_url,
+                    "snippet": snippet_txt,
                     "tags": tags,
                 }
             )
@@ -1702,11 +2394,13 @@ def api_get_bookmarks(domain: str | None = None, scope: str = "saved"):
                 syl = [str(s) for s in (q_meta.get("syllabus") or [])]
                 parent_qid = str(q_meta.get("parent_qid") or t_qid)
                 has_stem = bool(q_meta.get("stem_crops")) and (PROJECT_ROOT / "domains" / dom / "assets" / "q_crops" / f"{parent_qid}_stem.png").is_file()
+                has_img, thumb_url, snippet_txt = _resolve_saved_thumb_info(dom, t_qid)
                 all_items.append(
                     {
                         "qid": t_qid,
                         "note": "",
                         "created_at": "",
+                        "updated_at": "",
                         "is_saved": False,
                         "domain": dom,
                         "domain_name": dom_name,
@@ -1719,8 +2413,10 @@ def api_get_bookmarks(domain: str | None = None, scope: str = "saved"):
                         "out_of_spec": bool(q_meta.get("out_of_spec")),
                         "choices_count": int(q_meta.get("choices_count") or 4),
                         "has_stem": has_stem,
+                        "has_q_crop": has_img,
                         "stem_img_url": f"/assets/{dom}/q_crops/{parent_qid}_stem.png" if has_stem else None,
-                        "img_url": f"/assets/{dom}/q_crops/{t_qid}.png",
+                        "img_url": thumb_url,
+                        "snippet": snippet_txt,
                         "tags": tags,
                     }
                 )
@@ -1900,17 +2596,13 @@ def api_query(req: QueryRequest, domain: str | None = None):
                         continue
                     q_syl = q.get("syllabus") or []
                     if syl == "__unclassified__":
-                        if q_syl:
+                        if me._get_question_primary_tag(q):
                             continue
                         tier = "primary"
                     elif syl:
-                        m_idx = next(
-                            (i for i, c in enumerate(q_syl) if c == syl or c.startswith(syl + ".")),
-                            None,
-                        )
-                        if m_idx is None or (req.primary_only and m_idx != 0):
+                        if not me._question_matches_topic(q, syl, primary_only=req.primary_only):
                             continue
-                        tier = "primary" if m_idx == 0 else "secondary"
+                        tier = "primary" if me._tag_matches_prefix(me._get_question_primary_tag(q), syl) else "secondary"
                     else:
                         tier = "primary"
                     matched.append((0 if tier == "primary" else 1, float(q["vec"].get("depth", 1.0)), q, tier))
@@ -1963,14 +2655,10 @@ def api_query(req: QueryRequest, domain: str | None = None):
                     continue
                 q_syl = q.get("syllabus") or []
                 if syl == "__unclassified__":
-                    if q_syl:
+                    if me._get_question_primary_tag(q):
                         continue
                 elif syl:
-                    m_idx = next(
-                        (i for i, c in enumerate(q_syl) if c == syl or c.startswith(syl + ".")),
-                        None,
-                    )
-                    if m_idx is None or (req.primary_only and m_idx != 0):
+                    if not me._question_matches_topic(q, syl, primary_only=req.primary_only):
                         continue
                 if fmt_filter and fmt_filter not in [f.lower() for f in (q.get("format") or [])]:
                     continue
@@ -2010,6 +2698,7 @@ def api_query(req: QueryRequest, domain: str | None = None):
             }
             active_facets = {k: vals for k, vals in active_facets.items() if vals}
             if active_facets:
+                sg_map = me.get_source_filter_groups(dom) if "source" in active_facets else None
                 md_meta_cache: dict[str, dict] = {}
                 filtered_results = []
                 for r in results:
@@ -2040,8 +2729,16 @@ def api_query(req: QueryRequest, domain: str | None = None):
                         else:
                             cand_set = {str(raw_v).strip().lower()}
                         if not (cand_set & fvals_lower):
-                            ok_all = False
-                            break
+                            grp_hit = False
+                            if fk == "source" and sg_map:
+                                for w in fvals_lower:
+                                    pat = sg_map.get(w)
+                                    if pat and any(pat.match(cv) for cv in cand_set):
+                                        grp_hit = True
+                                        break
+                            if not grp_hit:
+                                ok_all = False
+                                break
                     if ok_all:
                         filtered_results.append(r)
                 results = filtered_results
@@ -2099,7 +2796,8 @@ def api_query(req: QueryRequest, domain: str | None = None):
                             j += 1
                     results = merged
 
-        results = _dedupe_by_also_in(results, index_by_dom, default_dom=dom)[:count]
+        series_vals = {str(s) for s in (sch.get("series_values") or [])}
+        results = _dedupe_by_also_in(results, index_by_dom, default_dom=dom, series_values=series_vals)[:count]
         esat_only = [r for r in results if (r.get("domain") or dom) == dom]
         if len(esat_only) == len(results):
             results = me.expand_depends_on(results, index)
@@ -2155,11 +2853,21 @@ def api_create_practice_session(req: PracticeSessionRequest, domain: str | None 
         it_er_text = _read_er_md_text(it_paths["domain"], q_meta)
         has_ms = ms_file.is_file()
         has_er = has_er_img or bool(it_er_text)
-        has_q_crop = (it_paths["assets"] / "q_crops" / f"{qid}.png").is_file()
         it_render_mode = str(it_profile.get("effective_render_mode") or "vector_pdf")
+        it_has_locked_crop = any(bool(q_meta.get(k)) for k in ("crop", "crops", "q_crop", "q_crops", "part_crops", "stem_crops"))
+        has_q_crop = (it_render_mode != "markdown" or it_has_locked_crop) and (it_paths["assets"] / "q_crops" / f"{qid}.png").is_file()
         it_body_md: str | None = None
         it_ans = str(q_meta.get("answer") or "").strip().upper()
-        it_has_mcq = bool(re.match(r"^[A-H]$", it_ans))
+        raw_it_opts = it_profile.get("options")
+        it_options: list[str] | None = (
+            [str(x).strip() for x in raw_it_opts if str(x).strip()]
+            if isinstance(raw_it_opts, list) and raw_it_opts
+            else None
+        )
+        valid_opt_set = {x.upper() for x in it_options} if it_options else set("ABCDEFGH")
+        it_has_mcq = bool(it_ans) and all(p.strip() in valid_opt_set for p in it_ans.split("/") if p.strip())
+        if not it_has_mcq and not it_ans and it_fmt == "mcq" and str(it_profile.get("grading_mode") or "").lower() == "mcq":
+            it_has_mcq = True
         if it_render_mode == "markdown" or not has_q_crop:
             md_p = it_paths["bank"] / f"{qid}.md"
             if md_p.is_file():
@@ -2179,6 +2887,7 @@ def api_create_practice_session(req: PracticeSessionRequest, domain: str | None 
                 "format_type": it_fmt,
                 "effective_render_mode": it_render_mode,
                 "has_mcq_answer": it_has_mcq,
+                "options": it_options if it_has_mcq else None,
                 "answer": it_ans if it_has_mcq else None,
                 "has_q_crop": has_q_crop,
                 "body_md": it_body_md,
@@ -2292,9 +3001,15 @@ def api_export_pdf(req: ExportPdfRequest, domain: str | None = None):
 
     import pdf_exporter
 
-    dom_profile = _get_domain_info_obj(dom).get("profile") or {}
-    dom_render_mode = str(dom_profile.get("effective_render_mode") or "vector_pdf")
-    if dom_render_mode == "markdown" and not (dom_profile.get("capabilities") or {}).get("has_vector_pdf"):
+    distinct_export_doms = list(dict.fromkeys(it["domain"] for it in resolved_items))
+    all_md_mode = True
+    for ed in distinct_export_doms:
+        ed_profile = _get_domain_info_obj(ed).get("profile") or {}
+        ed_mode = str(ed_profile.get("effective_render_mode") or "vector_pdf")
+        if ed_mode != "markdown" or (ed_profile.get("capabilities") or {}).get("has_vector_pdf"):
+            all_md_mode = False
+            break
+    if all_md_mode:
         pdf_exporter.export_markdown_pdf(
             dom,
             [it["qid"] for it in resolved_items],
@@ -2417,16 +3132,20 @@ def api_present_check(req: PresentCheckRequest, domain: str | None = None):
 
     er_crop_file = paths["assets"] / "er_crops" / f"{req.qid}.png"
     er_url = f"/assets/{dom}/er_crops/{req.qid}.png" if er_crop_file.is_file() else None
-    er_text = rendered.get("er_html") or ""
+    er_text = rendered.get("er_html") or _read_er_md_text(paths["domain"], meta)
     has_er = bool(er_url or er_text)
+    er_lbl = _get_er_label(dom) or ("Examiner's Report" if has_er else None)
+    has_mcq = bool(re.match(r"^[A-H]$", correct_answer))
     return {
         "qid": req.qid,
         "choice": chosen_norm,
         "correct_answer": correct_answer,
+        "has_mcq_answer": has_mcq,
         "is_correct": is_correct,
         "has_er": has_er,
         "er_url": er_url,
         "er_text": er_text,
+        "er_label": er_lbl,
     }
 
 
@@ -2449,8 +3168,22 @@ def _enrich_locate_item(
     _, paths = resolve_domain(dom)
     sch = me.load_schema(dom)
     fmt_type = str(sch.get("format_type") or "mcq")
+    import domain_inspector as di
+    loc_render_mode = str(di.ensure_domain_ready(dom).get("effective_render_mode") or "vector_pdf")
     rendered = render_question(qid, idx, img_prefix=f"/assets/{dom}/", domain=dom, include_er=False)
     meta = rendered["meta"]
+    loc_has_locked_crop = any(bool(meta.get(k) or q_meta.get(k)) for k in ("crop", "crops", "q_crop", "q_crops", "part_crops", "stem_crops"))
+    loc_has_q_crop = (loc_render_mode != "markdown" or loc_has_locked_crop) and (paths["assets"] / "q_crops" / f"{qid}.png").is_file()
+    loc_body_md: str | None = None
+    if not loc_has_q_crop:
+        md_p = paths["bank"] / f"{qid}.md"
+        if md_p.is_file():
+            try:
+                _, raw_b = me.parse_question_md(md_p)
+                if raw_b.strip():
+                    loc_body_md = raw_b
+            except Exception:
+                pass
     ms_file = paths["assets"] / "ms_crops" / f"{qid}.png"
     has_ms = ms_file.is_file()
     ms_img_url = f"/assets/{dom}/ms_crops/{qid}.png" if has_ms else None
@@ -2469,6 +3202,9 @@ def _enrich_locate_item(
         "qid": qid,
         "domain": dom,
         "format_type": fmt_type,
+        "effective_render_mode": loc_render_mode,
+        "has_q_crop": loc_has_q_crop,
+        "body_md": loc_body_md,
         "syllabus": q_meta.get("syllabus", []),
         "format": q_meta.get("format", []),
         "year": str(yr),
@@ -2476,16 +3212,18 @@ def _enrich_locate_item(
         "paper": q_meta.get("paper") or "",
         "q_num": q_meta.get("q_num"),
         "answer": str(meta.get("answer") or q_meta.get("answer") or ""),
+        "source": str(meta.get("source") or q_meta.get("source") or ""),
+        "topic": str(meta.get("topic") or q_meta.get("topic") or ""),
         "choices_count": int(meta.get("choices_count") or q_meta.get("choices_count") or 4),
         "vec": q_meta.get("vec"),
         "out_of_spec": bool(q_meta.get("out_of_spec")),
-        "q_img_url": f"/assets/{dom}/q_crops/{qid}.png",
+        "q_img_url": f"/assets/{dom}/q_crops/{qid}.png" if loc_has_q_crop else None,
         "has_ms": has_ms,
         "ms_img_url": ms_img_url,
         "has_er": has_er,
         "er_img_url": er_img_url,
         "er_label": er_label,
-        "bookmarked": qid in bm_map,
+        "bookmarked": qid in me.get_saved_id_set(dom),
         "note": bm_map.get(qid, ""),
         "html": rendered["html"],
     }
@@ -2622,11 +3360,15 @@ def api_question_detail(qid: str, domain: str | None = None):
     er_file = found_paths["assets"] / "er_crops" / f"{er_qid}.png"
     has_er_img = er_file.is_file()
     detail_er_text = _read_er_md_text(found_paths["domain"], {**q_meta, **meta})
-    has_ms = ms_file.is_file()
+    detail_ms_text = _read_ms_md_text(found_paths["domain"], {**q_meta, **meta})
+    has_ms_img = ms_file.is_file()
+    has_ms = has_ms_img or bool(detail_ms_text)
     has_er = has_er_img or bool(detail_er_text)
-    has_q_crop = (found_paths["assets"] / "q_crops" / f"{target_qid}.png").is_file()
+    has_locked_crop = any(bool(meta.get(k) or q_meta.get(k)) for k in ("crop", "crops", "q_crop", "q_crops", "part_crops", "stem_crops"))
+    dom_render_mode = str(((_get_domain_info_obj(found_dom).get("profile") or {}).get("effective_render_mode") or "vector_pdf")).lower()
+    has_q_crop = (dom_render_mode != "markdown" or has_locked_crop) and (found_paths["assets"] / "q_crops" / f"{target_qid}.png").is_file()
     detail_body_md: str | None = None
-    if not has_q_crop:
+    if not has_locked_crop:
         raw_md_body = str(rendered.get("body_md") or "").strip()
         if not raw_md_body:
             md_file_p = found_paths["bank"] / f"{target_qid}.md"
@@ -2751,6 +3493,38 @@ def api_question_detail(qid: str, domain: str | None = None):
             }
         )
 
+    has_locked_crop = any(bool(meta.get(k) or q_meta.get(k)) for k in ("crop", "crops", "q_crop", "q_crops", "part_crops", "stem_crops"))
+    detail_q_images: list[dict[str, str]] = []
+    if not has_locked_crop:
+        raw_md_for_imgs = detail_body_md or ""
+        if not raw_md_for_imgs:
+            md_fp = found_paths["bank"] / f"{target_qid}.md"
+            if md_fp.is_file():
+                try:
+                    _, raw_md_for_imgs = me.parse_question_md(md_fp)
+                except Exception:
+                    raw_md_for_imgs = ""
+        for m_qi in re.finditer(r"!\[[^\]]*\]\((\.\./assets/([^)]+))\)", raw_md_for_imgs):
+            raw_ref = m_qi.group(1).strip()
+            rel_sub = m_qi.group(2).strip().replace("\\", "/").lstrip("/")
+            cand_qi = (found_paths["assets"] / rel_sub).resolve()
+            if cand_qi.is_relative_to(found_paths["assets"].resolve()) and cand_qi.is_file():
+                detail_q_images.append({"ref": raw_ref, "url": f"/assets/{found_dom}/{rel_sub}", "name": cand_qi.name})
+
+    detail_er_crops: list[dict[str, str]] = []
+    raw_er_list = meta.get("er_crops") or q_meta.get("er_crops") or []
+    if isinstance(raw_er_list, list):
+        for seg in raw_er_list:
+            if isinstance(seg, str) and seg.strip():
+                rel = seg.strip().replace("\\", "/")
+                rel_no_dot = rel[3:] if rel.startswith("../assets/") else rel
+                rel_sub = rel_no_dot[7:] if rel_no_dot.startswith("assets/") else rel_no_dot
+                cand_ec = (found_paths["assets"] / rel_sub).resolve()
+                if cand_ec.is_relative_to(found_paths["assets"].resolve()) and cand_ec.is_file():
+                    detail_er_crops.append({"ref": rel_no_dot, "url": f"/assets/{found_dom}/{rel_sub}", "name": cand_ec.name})
+    if not detail_er_crops and has_er_img:
+        detail_er_crops.append({"ref": f"assets/er_crops/{er_qid}.png", "url": f"/assets/{found_dom}/er_crops/{er_qid}.png", "name": f"{er_qid}.png"})
+
     return {
         "qid": target_qid,
         "domain": found_dom,
@@ -2763,6 +3537,8 @@ def api_question_detail(qid: str, domain: str | None = None):
         "q_num": q_meta.get("q_num"),
         "format": q_meta.get("format") or [],
         "answer": str(meta.get("answer") or q_meta.get("answer") or ""),
+        "source": str(meta.get("source") or q_meta.get("source") or ""),
+        "topic": str(meta.get("topic") or q_meta.get("topic") or ""),
         "choices_count": int(meta.get("choices_count") or q_meta.get("choices_count") or 4),
         "out_of_spec": bool(meta.get("out_of_spec") or q_meta.get("out_of_spec")),
         "also_in": q_meta.get("also_in") or meta.get("also_in") or [],
@@ -2775,14 +3551,20 @@ def api_question_detail(qid: str, domain: str | None = None):
         "has_stem": has_stem,
         "stem_img_url": f"/assets/{found_dom}/q_crops/{parent_qid}_stem.png" if has_stem else None,
         "has_q_crop": has_q_crop,
+        "has_locked_crop": has_locked_crop,
         "q_img_url": f"/assets/{found_dom}/q_crops/{target_qid}.png" if has_q_crop else None,
+        "q_images": detail_q_images,
         "body_md": detail_body_md,
         "has_ms": has_ms,
         "ms_scope": ms_scope,
-        "ms_img_url": f"/assets/{found_dom}/ms_crops/{ms_qid}.png" if has_ms else None,
+        "ms_img_url": f"/assets/{found_dom}/ms_crops/{ms_qid}.png" if has_ms_img else None,
+        "ms_md": detail_ms_text or "",
+        "ms_text": detail_ms_text or None,
         "has_er": has_er,
         "er_img_url": f"/assets/{found_dom}/er_crops/{er_qid}.png" if has_er_img else None,
+        "er_crops": detail_er_crops,
         "er_text": detail_er_text or None,
+        "er_md": detail_er_text or "",
         "er_label": _get_er_label(found_dom) if has_er else None,
         "user_state": {
             "status": status_str,

@@ -9,7 +9,8 @@
   }
 
   function renderSavedNoteMarkdown(rawText, domainOverride = null) {
-    const raw = rawText == null ? "" : String(rawText);
+    let raw = rawText == null ? "" : String(rawText).replace(/\r\r\n/g, "\n").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    raw = raw.replace(/\n{3,}/g, "\n\n").replace(/(^>.*)(?:\n[ \t]*\n)+(?=>)/gm, "$1\n");
     if (!raw.trim()) return "";
 
     if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
@@ -18,18 +19,41 @@
 
     const activeDom = domainOverride || (focusModalCtx && focusModalCtx.domain) || "";
 
+    const normalizeBareSuperscripts = (tex) =>
+      String(tex || "").replace(
+        /(^|\$+|\\[ ,;:!]|\\(?:quad|qquad|enspace)|[,;])[ \t]*\^(?=\{|[A-Za-z0-9])/g,
+        (m, pre) => `${pre}{}^`
+      );
+
     const mathStore = [];
     const saveMath = (expr) => {
       const idx = mathStore.length;
-      mathStore.push(expr);
+      mathStore.push(normalizeBareSuperscripts(expr));
       return `@@PR_MATH_${idx}@@`;
     };
 
     let protectedText = raw.replace(/\$\$([\s\S]+?)\$\$/g, (m) => saveMath(m));
+    protectedText = protectedText.replace(/\\\[([\s\S]+?)\\\]/g, (m) => saveMath(m));
+    protectedText = protectedText.replace(/\\\(([\s\S]+?)\\\)/g, (m) => saveMath(m));
     protectedText = protectedText.replace(
       /(^|[^\\])\$(?!\s)([^\n$]+?)(?<!\s)\$/g,
       (m, pre, body) => pre + saveMath(`$${body}$`)
     );
+
+    // Protect fenced and inline code before converting Obsidian ==highlight==
+    const codeStore = [];
+    const saveCode = (seg) => {
+      const idx = codeStore.length;
+      codeStore.push(seg);
+      return `@@PR_CODE_${idx}@@`;
+    };
+    protectedText = protectedText.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, saveCode);
+    protectedText = protectedText.replace(/`[^`\n]+`/g, saveCode);
+    protectedText = protectedText.replace(
+      /(^|[^\w=\\])==([^\s=](?:[^\n]*?[^\s=])?)==(?![=])/g,
+      "$1<mark>$2</mark>"
+    );
+    protectedText = protectedText.replace(/@@PR_CODE_(\d+)@@/g, (_, idxStr) => codeStore[Number(idxStr)] || "");
 
     // Support Obsidian wiki-embed: ![[filename.ext]] or ![[filename.ext|360]]
     protectedText = protectedText.replace(
@@ -54,20 +78,37 @@
       return orig.replace(/</g, "&lt;").replace(/>/g, "&gt;");
     });
 
+    // Resolve relative domain asset links (../assets/... or assets/...) before sanitizing
     const cleanHtml = DOMPurify.sanitize(parsed, {
       USE_PROFILES: { html: true },
       ADD_ATTR: ["data-note-filename"],
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|data|blob):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
     });
     const tmp = document.createElement("div");
     tmp.innerHTML = cleanHtml;
     tmp.querySelectorAll("img").forEach((img) => {
-      const src = (img.getAttribute("src") || "").trim();
-      const ok = src.startsWith("/api/notes/assets/") || src.startsWith("data:image/");
+      let src = (img.getAttribute("src") || "").trim();
+      if (activeDom && src.startsWith("../assets/")) {
+        src = `/assets/${encodeURIComponent(activeDom)}/${src.slice(10)}`;
+        img.setAttribute("src", src);
+      } else if (activeDom && src.startsWith("assets/")) {
+        src = `/assets/${encodeURIComponent(activeDom)}/${src.slice(7)}`;
+        img.setAttribute("src", src);
+      }
+      const ok =
+        src.startsWith("/api/notes/assets/") ||
+        src.startsWith("/assets/") ||
+        src.startsWith("data:image/") ||
+        src.startsWith("blob:");
       if (!ok) {
         img.remove();
         return;
       }
-      img.classList.add("md-note-img");
+      if (src.startsWith("/api/notes/assets/")) {
+        img.classList.add("md-note-img");
+      } else {
+        img.classList.add("md-inline-img");
+      }
       img.removeAttribute("onerror");
       if (!img.getAttribute("data-note-filename")) {
         const tail = src.split("/").pop() || img.getAttribute("alt") || "image";
@@ -87,6 +128,19 @@
         throwOnError: false,
       });
     }
+    // Decorate "Band X" / "Band X.5" tokens inside h3/h4 headings as inline monochrome pills
+    tmp.querySelectorAll("h3, h4").forEach((h) => {
+      const m = h.textContent.match(/^(.*?)(?:\s*[\u2014\u2013\-:]\s*|\s+)(Band\s+\d+(?:\.\d+)?)\s*$/i);
+      if (m) {
+        const prefix = m[1].trim();
+        const badge = m[2].replace(/\s+/g, " ").trim();
+        h.textContent = prefix ? prefix + " " : "";
+        const sp = document.createElement("span");
+        sp.className = "er-band-badge";
+        sp.textContent = badge;
+        h.appendChild(sp);
+      }
+    });
     return tmp.innerHTML;
   }
 
@@ -381,7 +435,6 @@
         <div class="modal-dialog note-focus-dialog">
           <div class="note-focus-top">
             <div class="note-focus-info">
-              <img id="note-focus-thumb" class="note-focus-thumb" src="" alt="">
               <div>
                 <div><strong id="note-focus-qid"></strong> <span id="note-focus-meta" class="muted"></span></div>
                 <div id="note-focus-tags" class="saved-chip-row"></div>
@@ -681,17 +734,6 @@
     document.getElementById("note-focus-qid").textContent = itemInfo.qid;
     document.getElementById("note-focus-meta").textContent =
       [itemInfo.domain, itemInfo.syllabus_primary].filter(Boolean).join(" · ");
-    const thumb = document.getElementById("note-focus-thumb");
-    if (thumb) {
-      thumb.src = itemInfo.img_url || `/assets/${itemInfo.domain}/q_crops/${itemInfo.qid}.png`;
-      thumb.onclick = () => {
-        if (typeof itemInfo.onThumbClick === "function") {
-          itemInfo.onThumbClick(itemInfo.qid, itemInfo.domain);
-        } else {
-          window.open(thumb.src, "_blank", "noopener,noreferrer");
-        }
-      };
-    }
     const tagsEl = document.getElementById("note-focus-tags");
     if (tagsEl) {
       tagsEl.innerHTML = (itemInfo.tags || [])

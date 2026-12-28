@@ -100,9 +100,9 @@
     } catch (_) {}
   }
 
-  function renderSavedNoteMarkdown(rawText) {
+  function renderSavedNoteMarkdown(rawText, dom) {
     if (window.PRNoteFocus && typeof window.PRNoteFocus.renderSavedNoteMarkdown === "function") {
-      return window.PRNoteFocus.renderSavedNoteMarkdown(rawText);
+      return window.PRNoteFocus.renderSavedNoteMarkdown(rawText, dom);
     }
     return String(rawText || "");
   }
@@ -142,9 +142,13 @@
     const pauseBtn = document.getElementById("btn-pause");
     if (!pauseBtn) return;
     const svg = paused
-      ? '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><polygon points="2,1 11,6 2,11"/></svg>'
-      : '<svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="2" y="1" width="3" height="10"/><rect x="7" y="1" width="3" height="10"/></svg>';
-    pauseBtn.innerHTML = `${svg}<span>${paused ? "Resume" : "Pause"}</span>`;
+      ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="7 4 19 12 7 20 7 4"/></svg>'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/></svg>';
+    const label = paused ? "Resume" : "Pause";
+    pauseBtn.innerHTML = svg;
+    pauseBtn.title = label;
+    pauseBtn.setAttribute("aria-label", label);
+    pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
   }
 
   function updateTimerUI() {
@@ -240,8 +244,10 @@
       ? `${(itemInfo.has_ms || itemInfo.has_er) ? `<button type="button" class="btn-sec btn-reveal-ms" id="rev-${qid}">Show Mark Scheme &amp; Examiner's Report</button>` : ""}
          <button type="button" class="opt-btn" data-opt="CORRECT">Mark Correct</button>
          <button type="button" class="opt-btn" data-opt="WRONG">Mark Wrong</button>`
-      : ["A", "B", "C", "D", "E", "F", "G", "H"]
-          .slice(0, Math.min(8, Math.max(4, (data.choicesMap && Number(data.choicesMap[qid])) || 4)))
+      : (Array.isArray(itemInfo.options) && itemInfo.options.length > 0
+          ? itemInfo.options.map((ch) => String(ch))
+          : ["A", "B", "C", "D", "E", "F", "G", "H"]
+              .slice(0, Math.min(8, Math.max(4, (data.choicesMap && Number(data.choicesMap[qid])) || 4))))
           .map((ch) => `<button type="button" class="opt-btn" data-opt="${ch}">${ch}</button>`)
           .join("");
     const msHtml = (isStructured && (itemInfo.has_ms || itemInfo.has_er))
@@ -250,12 +256,15 @@
            <img class="p-er-img" src="${itemInfo.ms_img_url || `/assets/${itemDom}/ms_crops/${qid}.png`}" alt="Official Mark Scheme">` : ""}
            ${itemInfo.has_er ? `<div class="p-er-title" style="margin-top:10px;">${itemInfo.er_label || "Examiner's Report"}</div>
            ${itemInfo.er_img_url ? `<img class="p-er-img" src="${itemInfo.er_img_url}" alt="Examiner's Report">` : ""}
-           ${itemInfo.er_text ? `<div class="md-note p-er-md" id="ms-er-md-${qid}"></div>` : ""}` : ""}
+           ${itemInfo.er_text ? `<div class="md-note md-er p-er-md" id="ms-er-md-${qid}"></div>` : ""}` : ""}
          </div>`
       : "";
-    const useMarkdownBody = Boolean(!itemInfo.q_img_url && itemInfo.body_md);
+    const useMarkdownBody = Boolean(
+      (itemInfo.effective_render_mode === "markdown" && itemInfo.body_md) ||
+      (!itemInfo.q_img_url && itemInfo.body_md)
+    );
     const qBodyHtml = useMarkdownBody
-      ? `<div class="md-note p-qmd" id="qmd-${qid}"></div>`
+      ? `<div class="md-note md-stem p-qmd" id="qmd-${qid}"></div>`
       : `<img class="p-qimg" src="${itemInfo.q_img_url || `/assets/${itemDom}/q_crops/${qid}.png`}" alt="${qid}">`;
     card.innerHTML = `
       <div class="p-card-hdr">
@@ -281,7 +290,7 @@
       if (qmdEl) {
         const mdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || window.renderSavedNoteMarkdown;
         if (typeof mdFn === "function") {
-          qmdEl.innerHTML = mdFn(itemInfo.body_md);
+          qmdEl.innerHTML = mdFn(itemInfo.body_md, itemDom);
         } else {
           qmdEl.textContent = itemInfo.body_md;
         }
@@ -292,7 +301,7 @@
       if (erMdEl) {
         const mdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || window.renderSavedNoteMarkdown;
         if (typeof mdFn === "function") {
-          erMdEl.innerHTML = mdFn(itemInfo.er_text);
+          erMdEl.innerHTML = mdFn(itemInfo.er_text, itemDom);
         } else {
           erMdEl.textContent = itemInfo.er_text;
         }
@@ -359,6 +368,8 @@
     const submitBtn = document.getElementById("btn-submit");
     const pauseBtn = document.getElementById("btn-pause");
     submitBtn.disabled = true;
+    submitBtn.title = "Submitting...";
+    submitBtn.setAttribute("aria-label", "Submitting...");
     document.querySelectorAll(".opt-btn").forEach((b) => { b.disabled = true; });
 
     const fullAnswers = {};
@@ -382,6 +393,8 @@
       const pct = total > 0 ? Math.round((score / total) * 100) : 0;
 
       if (pauseBtn) pauseBtn.disabled = true;
+      submitBtn.title = "Submitted";
+      submitBtn.setAttribute("aria-label", "Submitted");
       const banner = document.getElementById("p-score-banner");
       const elapsedStr = formatSec(seconds);
       if (isTimed) {
@@ -435,11 +448,11 @@
           } else if (erText || (info.has_er && !erImgUrl)) {
             const mdFn = (window.PRNoteFocus && window.PRNoteFocus.renderSavedNoteMarkdown) || window.renderSavedNoteMarkdown;
             const erMdHtml = erText
-              ? (typeof mdFn === "function" ? mdFn(erText) : erText.replace(/</g, "&lt;"))
+              ? (typeof mdFn === "function" ? mdFn(erText, itemDom) : erText.replace(/</g, "&lt;"))
               : "";
             erBox.innerHTML = `<div class="p-er-title">${erLabel}</div>` +
               (erImgUrl ? `<img class="p-er-img" src="${erImgUrl}" alt="${erLabel}">` : "") +
-              (erMdHtml ? `<div class="md-note p-er-md">${erMdHtml}</div>` : "");
+              (erMdHtml ? `<div class="md-note md-er p-er-md">${erMdHtml}</div>` : "");
             erBox.classList.remove("hidden");
           } else {
             erBox.innerHTML = `<div class="p-er-title">${erLabel}</div>
@@ -460,16 +473,16 @@
           }
         }
       });
-      // Reveal saved notes ONLY after submission
+      // Reveal saved & unsaved notes ONLY after submission
       try {
-        const bmRes = await fetch(`/api/bookmarks?domain=${encodeURIComponent(isMixed ? "all" : domain)}`);
+        const bmRes = await fetch(`/api/bookmarks?domain=${encodeURIComponent(isMixed ? "all" : domain)}&scope=notes`);
         if (bmRes.ok) {
           const bmData = await bmRes.json();
           const noteByKey = {};
           (bmData.items || []).forEach((it) => {
             noteByKey[`${it.domain}::${it.qid}`] = it.note || "";
           });
-          const renderReviewNoteBox = (qid, itemDom, noteVal, isBm) => {
+          const renderReviewNoteBox = (qid, itemDom, noteVal) => {
             const box = document.getElementById(`review-note-${qid}`);
             if (!box) return;
             const expSvg = (window.PRNoteFocus && window.PRNoteFocus.EXPAND_SVG) || "+";
@@ -479,10 +492,11 @@
                 {
                   domain: itemDom,
                   qid,
-                  img_url: `/assets/${itemDom}/q_crops/${qid}.png`,
+                  img_url: itemInfo.q_img_url || null,
+                  snippet: itemInfo.body_md || "",
                   note: noteVal,
                   afterSave: async (savedTxt) => {
-                    renderReviewNoteBox(qid, itemDom, savedTxt, true);
+                    renderReviewNoteBox(qid, itemDom, savedTxt);
                   },
                 },
                 draftVal
@@ -526,7 +540,7 @@
                 if (expanding) return;
                 const val = normNl(inp.value);
                 if (val === normNl(noteVal)) {
-                  renderReviewNoteBox(qid, itemDom, noteVal, isBm);
+                  renderReviewNoteBox(qid, itemDom, noteVal);
                   return;
                 }
                 const r = await fetch(`/api/bookmarks/note?domain=${encodeURIComponent(itemDom)}`, {
@@ -535,7 +549,7 @@
                   body: JSON.stringify({ domain: itemDom, qid, note: val }),
                 });
                 if (r.ok) {
-                  renderReviewNoteBox(qid, itemDom, val, true);
+                  renderReviewNoteBox(qid, itemDom, val);
                 }
               };
               inp.addEventListener("blur", commit);
@@ -546,16 +560,16 @@
                 } else if (ev.key === "Escape") {
                   ev.preventDefault();
                   expanding = true;
-                  renderReviewNoteBox(qid, itemDom, noteVal, isBm);
+                  renderReviewNoteBox(qid, itemDom, noteVal);
                 }
               });
             };
 
-            if (isBm && (noteVal || "").trim()) {
+            if ((noteVal || "").trim()) {
               box.innerHTML =
                 `<div class="p-er-title">Your Note</div>` +
                 `<div class="p-note-view-row">` +
-                `<div class="md-note">${renderSavedNoteMarkdown(noteVal)}</div>` +
+                `<div class="md-note">${renderSavedNoteMarkdown(noteVal, itemDom)}</div>` +
                 `<button type="button" class="btn-expand-note-inline" title="Expand editor" aria-label="Expand note editor">${expSvg}</button>` +
                 `</div>`;
               box.classList.remove("hidden");
@@ -569,9 +583,9 @@
                 if (sel && sel.toString().length > 0) return;
                 openInlineInput(noteVal);
               });
-            } else if (isBm) {
+            } else {
               box.innerHTML =
-                `<div class="p-note-input-wrap" style="justify-content:space-between;">` +
+                `<div class="p-note-input-wrap" style="justify-content:space-between;align-items:center;">` +
                 `<span class="p-note-add-strip">Add note...</span>` +
                 `<button type="button" class="btn-expand-note-inline" title="Expand editor" aria-label="Expand note editor">${expSvg}</button>` +
                 `</div>`;
@@ -581,18 +595,14 @@
                 ev.stopPropagation();
                 openFocus("");
               });
-            } else {
-              box.classList.add("hidden");
-              box.innerHTML = "";
             }
           };
 
           ids.forEach((qid) => {
             const itemDom = itemDomains[qid] || domain;
             const key = `${itemDom}::${qid}`;
-            const isBm = Object.prototype.hasOwnProperty.call(noteByKey, key);
             const noteTxt = noteByKey[key] || "";
-            renderReviewNoteBox(qid, itemDom, noteTxt, isBm);
+            renderReviewNoteBox(qid, itemDom, noteTxt);
           });
         }
       } catch (_) {}

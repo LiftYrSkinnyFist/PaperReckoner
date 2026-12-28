@@ -58,10 +58,12 @@ body {
   gap: 6px;
 }
 .pr-jump-lbl select {
-  padding: 4px 8px;
+  height: 32px;
+  padding: 0 8px;
   border: 1px solid #bbb;
   background: #fff;
   font-size: 12px;
+  box-sizing: border-box;
 }
 
 .btn-prim, .btn-sec {
@@ -69,7 +71,18 @@ body {
   font-size: 13px;
   cursor: pointer;
   border: 1px solid #111;
+  box-sizing: border-box;
 }
+.btn-icon-top {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex-shrink: 0;
+}
+.btn-icon-top svg { display: block; }
 .btn-prim { background: #111; color: #fff; font-weight: bold; }
 .btn-sec { background: #fff; color: #111; }
 .btn-sec:disabled { opacity: 0.4; cursor: default; }
@@ -85,6 +98,25 @@ body {
   background: #ffffff;
   border: 1px solid #dedede;
   padding: 24px 28px;
+}
+.pr-qmd {
+  width: 100%;
+  font-size: 16px;
+  line-height: 1.6;
+  text-align: left;
+  color: var(--ink, #111111);
+}
+.pr-er-md {
+  width: 100%;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--ink, #111111);
+  user-select: text;
+}
+.pr-er-md hr {
+  border: 0;
+  border-top: 1px solid var(--border, #d1d5db);
+  margin: 14px 0;
 }
 .pr-meta-row {
   display: flex;

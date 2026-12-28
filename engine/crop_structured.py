@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAINS_DIR = ROOT / "domains"
-STRUCTURED_DOMAINS = ["caie_9702_p2", "caie_9702_p4", "caie_9701_p2", "caie_9701_p4"]
+STRUCTURED_DOMAINS = ["caie_9702_p2", "caie_9702_p4", "caie_9702_p5", "caie_9701_p2", "caie_9701_p4", "caie_9701_p5"]
 
 SKIP_QP_MARKERS = (
     "BLANK PAGE",
@@ -43,6 +43,8 @@ def _decode_if_shifted(txt: str) -> str:
 
 def _ensure_schema(dom_dir: Path, domain: str) -> None:
     sch_path = dom_dir / "schema.json"
+    if sch_path.is_file():
+        return
     payload = {
         "domain": domain,
         "format_type": "structured",
@@ -65,14 +67,22 @@ def _get_ocr():
 
 
 def _page_has_allandnone(pg: fitz.Page) -> bool:
+    tot_chars = 0
+    alln_chars = 0
     for b in pg.get_text("dict")["blocks"]:
         if b["type"] != 0:
             continue
         for ln in b["lines"]:
             for s in ln["spans"]:
+                t = s["text"].strip()
+                if not t:
+                    continue
+                tot_chars += len(t)
                 if "AllAndNone" in (s.get("font") or ""):
-                    return True
-    return False
+                    alln_chars += len(t)
+    if tot_chars == 0:
+        return False
+    return (alln_chars / tot_chars) >= 0.25
 
 
 def _is_skip_qp_page(page: fitz.Page, page_idx: int) -> bool:
@@ -199,7 +209,7 @@ def _render_stitched_png(
     canvas.save(out_png, format="PNG")
 
 
-def _extract_qp_crops(qp_path: Path) -> dict[int, list[list[float]]]:
+def _extract_qp_crops(qp_path: Path, max_q: int = 99) -> dict[int, list[list[float]]]:
     """Return {q_num: [[page, x0, y0, x1, y1], ...]} for a structured QP PDF."""
     doc = fitz.open(qp_path)
     valid_pages = [i for i in range(len(doc)) if not _is_skip_qp_page(doc[i], i)]
@@ -218,7 +228,27 @@ def _extract_qp_crops(qp_path: Path) -> dict[int, list[list[float]]]:
         h = float(pg.rect.height)
         rm = pg.rotation_matrix
         cands: list[tuple[int, float]] = []
-        if is_scrambled or _page_has_allandnone(pg):
+        if len(pg.get_text("text").strip()) == 0 and len(pg.get_images()) > 0:
+            # Image-only page (e.g. scanned/rasterized Q1 or Q2 start page)
+            if expected == 1 and pos == 0:
+                anchors.append((1, pos, 58.0))
+                expected = 2
+            elif expected == 2 and pos >= 2 and expected <= max_q:
+                if max_q == 2 and p_idx == 4:
+                    anchors.append((2, pos, 58.0))
+                    expected = 3
+                else:
+                    clip = fitz.Rect(48.0, 45.0, min(pw - 48.0, 260.0), 120.0)
+                    pm = pg.get_pixmap(clip=clip, dpi=150, alpha=False)
+                    from PIL import Image
+                    import numpy as np
+                    ocr = _get_ocr()
+                    res, _ = ocr(np.array(Image.frombytes("RGB", [pm.width, pm.height], pm.samples)))
+                    top_txt = " ".join(str(item[1]) for item in (res or []))
+                    if re.search(r"(?:^|\s)2\s|A\s+student\s+investigates|A\s+student\s+plans", top_txt, re.I):
+                        anchors.append((2, pos, 58.0))
+                        expected = 3
+        elif is_scrambled or _page_has_allandnone(pg):
             # AllAndNone PDFs preserve exact bbox of left-margin question numbers (x0 ~ 72.4, width 4.5..22pt)
             for b in pg.get_text("dict")["blocks"]:
                 if b["type"] != 0:
@@ -227,7 +257,7 @@ def _extract_qp_crops(qp_path: Path) -> dict[int, list[list[float]]]:
                     lr = fitz.Rect(ln["bbox"]) * rm
                     if 68.0 <= lr.x0 <= 78.0 and 54.0 <= lr.y0 <= h - 56.0 and 4.5 <= lr.width <= 22.0 and lr.height < 20.0:
                         raw_t = "".join(s["text"] for s in ln["spans"])
-                        if raw_t.strip("\x05 \t\r\n"):
+                        if raw_t.strip("\x05 \t\r\n") and expected <= max_q:
                             cands.append((expected, float(lr.y0)))
                             expected += 1
             for qn, y0 in cands:
@@ -249,7 +279,7 @@ def _extract_qp_crops(qp_path: Path) -> dict[int, list[list[float]]]:
                         cands.append((int(m_q.group(1)), float(lr.y0)))
             cands.sort(key=lambda c: c[1])
             for qn, y0 in cands:
-                if expected <= qn <= expected + 2:
+                if expected <= qn <= min(max_q, expected + 2):
                     anchors.append((qn, pos, y0))
                     expected = qn + 1
 
@@ -482,7 +512,8 @@ def process_domain(domain: str, *, pilot_papers: list[str] | None = None) -> dic
         series, yy, variant = m_id.group(1), m_id.group(2), m_id.group(3)
         year = 2000 + int(yy)
 
-        q_map = _extract_qp_crops(qp_path)
+        max_q = 2 if paper_digit == "5" else 99
+        q_map = _extract_qp_crops(qp_path, max_q=max_q)
         if not q_map:
             skipped_papers.append(paper_id)
             continue

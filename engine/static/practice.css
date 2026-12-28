@@ -25,13 +25,18 @@ body {
 .p-title-group { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; min-width: 0; }
 .p-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
   background: #efefef;
   border: 1px solid #d4d4d4;
-  padding: 4px 10px;
+  padding: 0 10px;
   font-size: 13px;
   font-weight: bold;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  box-sizing: border-box;
 }
 .btn-prim, .btn-sec {
   padding: 6px 12px;
@@ -39,9 +44,21 @@ body {
   cursor: pointer;
   border: 1px solid #111;
   white-space: nowrap;
+  box-sizing: border-box;
 }
+.btn-icon-top {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex-shrink: 0;
+}
+.btn-icon-top svg { display: block; }
 .btn-prim { background: #111; color: #fff; font-weight: bold; }
 .btn-sec { background: #fff; color: #111; }
+.btn-prim:disabled, .btn-sec:disabled { opacity: 0.45; cursor: default; }
 .score-banner {
   background: #111;
   color: #fff;
